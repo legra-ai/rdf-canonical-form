@@ -2,13 +2,14 @@
 
 use {
     crate::{
-        Budget, DocumentOrder, OrderingError, OrderingLimits, SubjectTree,
+        Budget, Comment, DocumentOrder, OrderingError, OrderingLimits, SubjectTree,
+        entry::Group,
         key::SortKey,
         row::{PlacedRow, Retained},
         session::{Sorted, Sorting},
     },
     iri_rfc3987::Iri,
-    rdf_structural_model::{Subject, Triple},
+    rdf_structural_model::Subject,
     sort_governor::SorterHandle,
 };
 
@@ -24,12 +25,15 @@ pub struct OrderedGraph {
     ontology: Option<Iri<String>>,
     placed: Option<Sorted<PlacedRow>>,
     unnamed: Unnamed,
+    // bounded: by the byte limit of one subject.
+    stray: Vec<Comment>,
+    stray_bytes: usize,
 }
 
 /// The top-level blank nodes, which are ordered by their content.
 enum Unnamed {
-    Collecting(Sorting<SortKey, Vec<Triple>>),
-    Sorted(Sorted<Vec<Triple>>),
+    Collecting(Sorting<SortKey, Group>),
+    Sorted(Sorted<Group>),
     Done,
 }
 
@@ -48,6 +52,8 @@ impl OrderedGraph {
             ontology,
             placed: Some(placed),
             unnamed: Unnamed::Collecting(unnamed),
+            stray: Vec::new(),
+            stray_bytes: 0,
         })
     }
 
@@ -66,31 +72,59 @@ impl OrderedGraph {
     /// values apart, [`OrderingError::Budget`], and the errors of the sorts.
     pub async fn next_subject(&mut self) -> Result<Option<SubjectTree>, OrderingError> {
         while let Some(placed) = &mut self.placed {
-            let Some((top, triples)) = Self::next_group(placed, self.limits).await? else {
+            let Some(group) = Self::next_group(placed, self.limits).await? else {
                 self.placed = None;
                 self.sort_unnamed().await?;
                 break;
             };
-            if matches!(top, Subject::Iri(_)) {
-                return SubjectTree::new(top, triples, self.order, self.limits).map(Some);
+            if group.triples.is_empty() {
+                self.keep_stray(group)?;
+                continue;
             }
-            let key = SubjectTree::content_key(&top, triples.clone(), self.order, self.limits)?;
-            let bytes =
-                key.retained_bytes() + triples.iter().map(Retained::retained_bytes).sum::<usize>();
-            // The top-level subject comes first in its group.
+            if matches!(group.top, Subject::Iri(_)) {
+                return SubjectTree::new(group, self.order, self.limits).map(Some);
+            }
+            let key = SubjectTree::content_key(group.clone(), self.order, self.limits)?;
+            let bytes = key.retained_bytes() + group.retained_bytes();
             if let Unnamed::Collecting(unnamed) = &mut self.unnamed {
-                unnamed.push(key, triples, bytes).await?;
+                unnamed.push(key, group, bytes).await?;
             }
         }
         let Unnamed::Sorted(sorted) = &mut self.unnamed else {
             return Ok(None);
         };
-        let Some(triples) = sorted.next().await? else {
+        let Some(group) = sorted.next().await? else {
             self.unnamed = Unnamed::Done;
             return Ok(None);
         };
-        let top = triples[0].subject().clone();
-        SubjectTree::new(top, triples, self.order, self.limits).map(Some)
+        SubjectTree::new(group, self.order, self.limits).map(Some)
+    }
+
+    /// The comments on subjects that the graph says nothing about, in the
+    /// order of the source. All of them are known after the last subject.
+    #[must_use]
+    pub fn take_stray_comments(&mut self) -> Vec<Comment> {
+        let mut stray = std::mem::take(&mut self.stray);
+        self.stray_bytes = 0;
+        stray.sort_by_key(|comment| comment.position().byte_offset());
+        stray
+    }
+
+    fn keep_stray(&mut self, group: Group) -> Result<(), OrderingError> {
+        self.stray_bytes += group.retained_bytes();
+        if self.stray_bytes > self.limits.subject_bytes {
+            return Err(Self::too_large(group.top, self.limits));
+        }
+        let comments = group.comments.into_iter().map(|it| it.comment);
+        self.stray.extend(comments);
+        Ok(())
+    }
+
+    fn too_large(subject: Subject, limits: OrderingLimits) -> OrderingError {
+        OrderingError::Budget(Budget::SubjectBytes {
+            subject: Box::new(subject),
+            limit: limits.subject_bytes,
+        })
     }
 
     /// Drop the remaining subjects and wait until their files are removed.
@@ -108,41 +142,29 @@ impl OrderedGraph {
         Ok(())
     }
 
-    /// The statements of the next top-level subject, its own first.
+    /// The entries of the next top-level subject.
     async fn next_group(
         placed: &mut Sorted<PlacedRow>,
         limits: OrderingLimits,
-    ) -> Result<Option<(Subject, Vec<Triple>)>, OrderingError> {
+    ) -> Result<Option<Group>, OrderingError> {
         let Some(first) = placed.next().await? else {
             return Ok(None);
         };
-        let top = first.top().clone();
+        let mut group = Group::new(first.top().clone());
         let mut bytes = 0;
-        let mut own = Vec::new();
-        // bounded: both lists by the byte limit of one subject.
-        let mut nested = Vec::new();
         let mut row = Some(first);
         while let Some(current) = row {
             bytes += current.retained_bytes();
             if bytes > limits.subject_bytes {
-                return Err(OrderingError::Budget(Budget::SubjectBytes {
-                    subject: Box::new(top),
-                    limit: limits.subject_bytes,
-                }));
+                return Err(Self::too_large(group.top, limits));
             }
-            let triple = current.into_triple();
-            if *triple.subject() == top {
-                own.push(triple);
-            } else {
-                nested.push(triple);
-            }
+            group.add(current.into_entry());
             row = match placed.peek().await? {
-                Some(next) if *next.top() == top => placed.next().await?,
+                Some(next) if *next.top() == group.top => placed.next().await?,
                 _ => None,
             };
         }
-        own.append(&mut nested);
-        Ok(Some((top, own)))
+        Ok(Some(group))
     }
 
     async fn sort_unnamed(&mut self) -> Result<(), OrderingError> {

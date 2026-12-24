@@ -7,10 +7,11 @@ use {
     },
     crate::{
         OrderingError, OrderingLimits,
+        entry::Entry,
         row::{AncestorRow, Retained, StatementDigest, StatementKey},
         session::{Sorted, Sorting},
     },
-    rdf_structural_model::{BlankNodeId, Triple},
+    rdf_structural_model::BlankNodeId,
     serde::{Deserialize, Serialize},
     sort_governor::SorterHandle,
 };
@@ -32,7 +33,7 @@ struct RenameRow {
 /// A graph whose shared blank nodes have the labels that the document shows.
 pub(crate) struct Relabelling {
     /// Ordered by [`StatementKey`].
-    pub(crate) statements: Sorted<Triple>,
+    pub(crate) statements: Sorted<Entry>,
     /// The top-level subject of every nested blank node, ordered by node.
     pub(crate) tops: Sorted<AncestorRow>,
 }
@@ -41,7 +42,7 @@ impl Relabelling {
     pub(crate) async fn apply(
         sorter: &SorterHandle,
         limits: OrderingLimits,
-        mut statements: Sorted<Triple>,
+        mut statements: Sorted<Entry>,
         tops: Sorted<AncestorRow>,
         labelled: Labelled,
     ) -> Result<Self, OrderingError> {
@@ -49,24 +50,26 @@ impl Relabelling {
         let mut done = Sorting::open(sorter, "labelled statements", true).await?;
         let mut waiting = Sorting::open(sorter, "statements to label", false).await?;
         let mut mentions = Sorting::open(sorter, "mentions", true).await?;
-        while let Some(triple) = statements.next().await? {
-            let digest = StatementDigest::of(&triple);
+        while let Some(entry) = statements.next().await? {
+            let digest = entry.digest();
             // bounded: by the terms of one statement.
             let mut nodes = Vec::new();
-            triple.each_node(&mut |node| nodes.push(NodeDigest::of(node)));
+            entry.each_node(&mut |node| nodes.push(NodeDigest::of(node)));
             if nodes.is_empty() {
-                Self::statement(&mut done, triple).await?;
+                Self::entry(&mut done, entry).await?;
                 continue;
             }
-            labels.statement(&triple).await?;
+            if let Entry::Statement(triple) = &entry {
+                labels.statement(triple).await?;
+            }
             for node in nodes {
                 let digest = digest.clone();
                 let row = MentionRow { node, digest };
                 let bytes = 2 * size_of::<MentionRow>();
                 mentions.push(row.clone(), row, bytes).await?;
             }
-            let bytes = size_of::<StatementDigest>() + triple.retained_bytes();
-            waiting.push(digest, triple, bytes).await?;
+            let bytes = size_of::<StatementDigest>() + entry.retained_bytes();
+            waiting.push(digest, entry, bytes).await?;
         }
         let mut labels = labels.finish(labelled).await?;
         let mut again = Sorting::open(sorter, "labels for subjects", false).await?;
@@ -99,31 +102,30 @@ impl Relabelling {
         })
     }
 
-    async fn statement(
-        done: &mut Sorting<StatementKey, Triple>,
-        triple: Triple,
+    async fn entry(
+        done: &mut Sorting<StatementKey, Entry>,
+        entry: Entry,
     ) -> Result<(), OrderingError> {
-        let key = StatementKey::of(&triple);
-        let bytes =
-            size_of::<StatementKey>() + triple.subject().retained_bytes() + triple.retained_bytes();
-        done.push(key, triple, bytes).await
+        let key = StatementKey::of(&entry);
+        let bytes = StatementKey::bytes(&entry) + entry.retained_bytes();
+        done.push(key, entry, bytes).await
     }
 
-    /// Both sides are ordered by the digest of the statement.
+    /// Both sides are ordered by the digest of the entry.
     async fn rename(
-        done: &mut Sorting<StatementKey, Triple>,
-        mut waiting: Sorted<Triple>,
+        done: &mut Sorting<StatementKey, Entry>,
+        mut waiting: Sorted<Entry>,
         mut rows: Sorted<RenameRow>,
     ) -> Result<(), OrderingError> {
-        while let Some(triple) = waiting.next().await? {
-            let digest = StatementDigest::of(&triple);
+        while let Some(entry) = waiting.next().await? {
+            let digest = entry.digest();
             let mut renames = Renames::new();
             while rows.peek().await?.is_some_and(|row| row.digest == digest) {
                 if let Some(row) = rows.next().await? {
                     renames.insert(row.label.node, Labels::node(row.label.label));
                 }
             }
-            Self::statement(done, triple.rename(&renames)).await?;
+            Self::entry(done, entry.rename(&renames)).await?;
         }
         Ok(())
     }

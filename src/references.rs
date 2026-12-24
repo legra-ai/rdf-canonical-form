@@ -6,12 +6,13 @@ mod cut;
 use {
     crate::{
         DocumentOrder, OrderingError, Reference, References,
+        entry::Entry,
         labels::Labelled,
         row::{AncestorRow, ReferenceRow, Referrer, Retained},
         session::{Sorted, Sorting},
     },
     climb::{Counts, Table},
-    rdf_structural_model::{BlankNodeId, Subject, Term, Triple},
+    rdf_structural_model::{BlankNodeId, Subject, Term},
     sort_governor::SorterHandle,
 };
 
@@ -142,10 +143,13 @@ impl Referrers {
     /// to it.
     pub(crate) async fn cycle(
         node: Box<BlankNodeId<String>>,
-        mut statements: Sorted<Triple>,
+        mut statements: Sorted<Entry>,
     ) -> Result<OrderingError, OrderingError> {
         let mut references = References::default();
-        while let Some(triple) = statements.next().await? {
+        while let Some(entry) = statements.next().await? {
+            let Entry::Statement(triple) = entry else {
+                continue;
+            };
             let (subject, property, object) = triple.into_parts();
             if matches!(object, Term::BlankNode(object) if object == *node) {
                 references.add(Reference::new(subject, property));

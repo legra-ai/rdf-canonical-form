@@ -23,6 +23,10 @@ same.
   subject with its properties, their values, and the blank nodes nested in
   them, all in document order.
 
+Comments can go along. `OrderingStage::comment` takes one with the subject,
+property or value that it belongs to, and the `SubjectTree` returns it there. A
+comment makes no difference to the order of the statements.
+
 The order depends on the graph alone: not on the order of the source, and not
 on its blank node labels. Graphs larger than memory are sorted on disk.
 

@@ -1,7 +1,7 @@
 //! The rows of the external sorts.
 
 use {
-    crate::key::SortKey,
+    crate::{entry::Entry, key::SortKey},
     iri_rfc3987::Iri,
     rdf_structural_model::{
         BlankNodeId, LanguageTag, Literal, LiteralFacets, Subject, Term, Triple,
@@ -31,6 +31,13 @@ impl StatementDigest {
             }
             Term::Extension(never) => match *never {},
         }
+        Self(*hasher.0.finalize().as_bytes())
+    }
+
+    /// Of a comment, which its place in the source identifies.
+    pub(crate) fn of_comment(ordinal: u64) -> Self {
+        let mut hasher = Preimage::default();
+        hasher.part(6, &ordinal.to_string());
         Self(*hasher.0.finalize().as_bytes())
     }
 
@@ -76,15 +83,20 @@ pub(crate) struct StatementKey {
 }
 
 impl StatementKey {
-    pub(crate) fn of(triple: &Triple) -> Self {
-        let blank_subject = match triple.subject() {
+    pub(crate) fn of(entry: &Entry) -> Self {
+        let blank_subject = match entry.subject() {
             Subject::BlankNode(node) => Some(node.clone()),
             _ => None,
         };
         Self {
             blank_subject,
-            digest: StatementDigest::of(triple),
+            digest: entry.digest(),
         }
+    }
+
+    /// The memory that the key of `entry` takes.
+    pub(crate) fn bytes(entry: &Entry) -> usize {
+        size_of::<Self>() + entry.subject().retained_bytes()
     }
 }
 
@@ -131,25 +143,25 @@ pub(crate) enum Tier {
     BlankNode,
 }
 
-/// A statement and the top-level subject it is written under.
+/// An entry and the top-level subject it is written under.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PlacedRow {
     /// `None` when it is the subject of the statement itself.
     top: Option<Subject>,
-    triple: Triple,
+    entry: Entry,
 }
 
 impl PlacedRow {
-    pub(crate) fn new(top: Option<Subject>, triple: Triple) -> Self {
-        Self { top, triple }
+    pub(crate) fn new(top: Option<Subject>, entry: Entry) -> Self {
+        Self { top, entry }
     }
 
     pub(crate) fn top(&self) -> &Subject {
-        self.top.as_ref().unwrap_or(self.triple.subject())
+        self.top.as_ref().unwrap_or(self.entry.subject())
     }
 
-    pub(crate) fn into_triple(self) -> Triple {
-        self.triple
+    pub(crate) fn into_entry(self) -> Entry {
+        self.entry
     }
 }
 
@@ -225,7 +237,7 @@ impl Retained for Triple {
 
 impl Retained for PlacedRow {
     fn retained_bytes(&self) -> usize {
-        self.triple.retained_bytes() + self.top.as_ref().map_or(0, Retained::retained_bytes)
+        self.entry.retained_bytes() + self.top.as_ref().map_or(0, Retained::retained_bytes)
     }
 }
 

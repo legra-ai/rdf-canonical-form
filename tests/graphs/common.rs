@@ -3,8 +3,8 @@
 use {
     iri_rfc3987::Iri,
     rdf_canonical_form::{
-        DocumentOrder, NodeId, OrderedGraph, OrderingError, OrderingLimits, OrderingStage,
-        SubjectTree, Value,
+        Comment, CommentPlace, DocumentOrder, NodeId, OrderedGraph, OrderingError, OrderingLimits,
+        OrderingStage, SubjectTree, Value,
     },
     rdf_structural_model::{
         BlankNodeId, LanguageTag, Literal, LiteralFacets, Subject, Term, Triple,
@@ -134,7 +134,7 @@ impl Graph {
         Triple::new(subject, predicate, object)
     }
 
-    fn iri(text: &str) -> Iri<String> {
+    pub fn iri(text: &str) -> Iri<String> {
         Iri::parse_owned(text.to_owned()).unwrap()
     }
 
@@ -199,6 +199,22 @@ impl Stage {
         stage.finish().await
     }
 
+    /// As [`Self::graph`], with comments.
+    pub async fn commented(
+        &self,
+        graph: &Graph,
+        comments: &[(CommentPlace, Comment)],
+    ) -> Result<OrderedGraph, OrderingError> {
+        let mut stage = OrderingStage::open(self.sorter.clone(), self.order, self.limits).await?;
+        for (place, comment) in comments {
+            stage.comment(place.clone(), comment.clone()).await?;
+        }
+        for triple in &graph.0 {
+            stage.insert(triple.clone()).await?;
+        }
+        stage.finish().await
+    }
+
     /// One line per statement, nested nodes indented.
     pub async fn order(&self, graph: &Graph) -> Result<String, OrderingError> {
         let mut graph = self.graph(graph).await?;
@@ -243,7 +259,7 @@ impl Stage {
         }
     }
 
-    fn literal(text: &mut String, literal: &Literal<String>) {
+    pub fn literal(text: &mut String, literal: &Literal<String>) {
         write!(text, "\"{}\"", literal.lexical()).unwrap();
         let datatype = literal.metadata().datatype().as_str();
         match literal.metadata().facets() {

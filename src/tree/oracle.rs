@@ -8,6 +8,7 @@ use {
     super::{
         build::Builder,
         collection::Members,
+        comments::CommentKeys,
         encode::KeyEncoder,
         node::{Node, NodeId},
         sort::Sorter,
@@ -268,7 +269,13 @@ fn agrees(left: &Shape, right: &Shape, members: Members) -> Option<Found> {
     }
     let top = Subject::BlankNode(top);
     let nodes = Builder::build(top, statements.triples, ORDER);
-    let mut sorter = Sorter::new(nodes, ORDER, OrderingLimits::default()).unwrap();
+    let mut sorter = Sorter::new(
+        nodes,
+        CommentKeys::default(),
+        ORDER,
+        OrderingLimits::default(),
+    )
+    .unwrap();
     let collections = sorter.sort_values(members).unwrap();
     let nodes = sorter.into_nodes();
     let node = |at: usize| nodes[0].properties[at].values[0].node();

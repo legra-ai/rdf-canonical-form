@@ -23,6 +23,11 @@ impl SortKey {
         self.0.push(marker);
     }
 
+    /// Append bytes that compare as they are.
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
     /// Append `text` and its end.
     pub(crate) fn text(&mut self, order: DocumentOrder, text: &str) {
         self.open_text(order, text);

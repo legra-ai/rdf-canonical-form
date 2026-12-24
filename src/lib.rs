@@ -1,5 +1,7 @@
 #![doc = include_str!("../README.md")]
 
+mod comment;
+mod entry;
 mod error;
 mod graph;
 mod headers;
@@ -16,10 +18,14 @@ mod tree;
 mod vocabulary;
 
 pub use {
+    comment::{Comment, CommentPlace, DocumentPlace},
     error::{Budget, OrderingError, Reference, References, UnorderedTerm},
     graph::OrderedGraph,
     limits::OrderingLimits,
     order::DocumentOrder,
     stage::OrderingStage,
-    tree::{CollectionLoss, NodeId, Property, SubjectTree, Value},
+    tree::{
+        CollectionComments, CollectionLoss, NodeComments, NodeId, Property, PropertyComments,
+        SubjectTree, Value, ValueComments,
+    },
 };

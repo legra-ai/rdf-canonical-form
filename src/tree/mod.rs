@@ -2,8 +2,10 @@
 
 mod build;
 mod collection;
+mod comments;
 mod content_key;
 mod encode;
+mod member_comments;
 mod node;
 mod sort;
 mod subject;
@@ -11,6 +13,8 @@ mod value;
 
 pub use {
     collection::CollectionLoss,
+    comments::{NodeComments, PropertyComments, ValueComments},
+    member_comments::CollectionComments,
     node::{NodeId, Property},
     subject::SubjectTree,
     value::Value,
