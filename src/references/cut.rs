@@ -4,24 +4,25 @@ use {
     super::climb::{Counts, Table},
     crate::{
         OrderingError,
+        labels::Labelling,
         row::{AncestorRow, Retained},
         session::Sorting,
     },
-    rdf_structural_model::{BlankNodeId, Subject},
+    rdf_structural_model::Subject,
     sort_governor::SorterHandle,
 };
 
 impl Table {
     /// Move the nodes on cycles to `labelled`, and start the other open rows
-    /// again at their parents. Returns how many nodes were moved.
+    /// again at their parents.
     ///
     /// The table has been climbed as far as it goes, so the ancestors of the
     /// open rows are the nodes on cycles.
     pub(super) async fn cut(
         mut self,
         sorter: &SorterHandle,
-        labelled: &mut Sorting<BlankNodeId<String>, BlankNodeId<String>>,
-    ) -> Result<(Self, u64), OrderingError> {
+        labelled: &mut Labelling,
+    ) -> Result<Self, OrderingError> {
         let mut cycles = Sorting::open(sorter, "nodes on cycles", true).await?;
         let mut kept = Sorting::open(sorter, "climbed", false).await?;
         while let Some(row) = self.rows.next().await? {
@@ -36,14 +37,12 @@ impl Table {
         let mut kept = kept.finish().await?;
         let mut table = Sorting::open(sorter, "parents after the cut", false).await?;
         let mut counts = Counts::default();
-        let mut moved = 0;
         while let Some(row) = kept.next().await? {
             // Both are ordered by node, and every node on a cycle has a row.
             if cycles.peek().await?.is_some_and(|node| *node == row.node) {
                 cycles.next().await?;
-                moved += 1;
-                let bytes = 2 * row.node.retained_bytes();
-                labelled.push(row.node.clone(), row.node, bytes).await?;
+                labelled.mentioned_under(&row.parent).await?;
+                labelled.add(row.node).await?;
                 continue;
             }
             let row = if row.is_top {
@@ -58,6 +57,6 @@ impl Table {
             counts.push(&mut table, row).await?;
         }
         let rows = table.finish().await?;
-        Ok((Self { rows, counts }, moved))
+        Ok(Self { rows, counts })
     }
 }

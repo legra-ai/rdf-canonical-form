@@ -104,9 +104,27 @@ impl StatementKey {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct ReferenceRow {
     pub(crate) node: BlankNodeId<String>,
-    /// `None` when the node is in a triple term, where it cannot be nested.
-    /// This row comes first.
-    pub(crate) referrer: Option<Referrer>,
+    pub(crate) place: ReferencePlace,
+}
+
+/// Where a statement refers to a blank node.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) enum ReferencePlace {
+    /// In a triple term, where the node cannot be nested, of a statement with
+    /// this subject. These rows come first.
+    TripleTerm(Subject),
+    /// The object itself.
+    Object(Referrer),
+}
+
+impl ReferencePlace {
+    /// The subject of the statement.
+    pub(crate) const fn subject(&self) -> &Subject {
+        match self {
+            Self::TripleTerm(subject) => subject,
+            Self::Object(referrer) => &referrer.subject,
+        }
+    }
 }
 
 /// A statement whose object is a blank node.
@@ -194,12 +212,14 @@ impl Retained for BlankNodeId<String> {
 
 impl Retained for ReferenceRow {
     fn retained_bytes(&self) -> usize {
-        let referrer = self.referrer.as_ref();
+        let property = match &self.place {
+            ReferencePlace::TripleTerm(_) => 0,
+            ReferencePlace::Object(referrer) => referrer.property.as_str().len(),
+        };
         size_of::<Self>()
             + self.node.retained_bytes()
-            + referrer.map_or(0, |it| {
-                it.subject.retained_bytes() + it.property.as_str().len()
-            })
+            + self.place.subject().retained_bytes()
+            + property
     }
 }
 

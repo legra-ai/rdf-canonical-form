@@ -3,8 +3,10 @@
 mod assign;
 mod component;
 mod connect;
+mod connected;
 mod content;
 mod explore;
+mod labelling;
 mod line;
 mod mentions;
 mod permutations;
@@ -14,7 +16,7 @@ mod scope;
 mod work;
 
 pub(crate) use {
-    assign::Labelled,
+    labelling::{Labelled, Labelling},
     mentions::{Mentions, Renames},
     relabel::Relabelling,
     scope::LabelScope,

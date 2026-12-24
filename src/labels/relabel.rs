@@ -2,12 +2,14 @@
 
 use {
     super::{
-        assign::{LabelRow, Labelled, Labels},
+        assign::{LabelRow, Labels},
+        labelling::Labelled,
         mentions::{Mentions, NodeDigest, Renames},
     },
     crate::{
         OrderingError, OrderingLimits,
         entry::Entry,
+        placing::Placing,
         row::{AncestorRow, Retained, StatementDigest, StatementKey},
         session::{Sorted, Sorting},
     },
@@ -30,51 +32,85 @@ struct RenameRow {
     label: LabelRow,
 }
 
-/// A graph whose shared blank nodes have the labels that the document shows.
-pub(crate) struct Relabelling {
-    /// Ordered by [`StatementKey`].
-    pub(crate) statements: Sorted<Entry>,
-    /// The top-level subject of every nested blank node, ordered by node.
-    pub(crate) tops: Sorted<AncestorRow>,
+/// Labels the shared blank nodes, and gives every statement its place.
+pub(crate) struct Relabelling<'a> {
+    sorter: &'a SorterHandle,
+    labels: Labels,
+    /// The statements that are connected to a label, by digest.
+    waiting: Sorting<StatementDigest, Entry>,
+    mentions: Sorting<MentionRow, MentionRow>,
+    /// The rows of the nested subjects of these statements.
+    tops: Sorting<BlankNodeId<String>, AncestorRow>,
 }
 
-impl Relabelling {
+impl<'a> Relabelling<'a> {
+    /// Put the labels in `statements` and send everything to `placing`. Both
+    /// `statements` and `tops` are ordered by blank subject.
     pub(crate) async fn apply(
-        sorter: &SorterHandle,
+        sorter: &'a SorterHandle,
         limits: OrderingLimits,
         mut statements: Sorted<Entry>,
-        tops: Sorted<AncestorRow>,
+        mut tops: Sorted<AncestorRow>,
         labelled: Labelled,
-    ) -> Result<Self, OrderingError> {
-        let mut labels = Labels::open(sorter, limits).await?;
-        let mut done = Sorting::open(sorter, "labelled statements", true).await?;
-        let mut waiting = Sorting::open(sorter, "statements to label", false).await?;
-        let mut mentions = Sorting::open(sorter, "mentions", true).await?;
+        placing: &mut Placing<'_>,
+    ) -> Result<(), OrderingError> {
+        let Labelled { nodes, connected } = labelled;
+        let mut this = Self {
+            labels: Labels::open(sorter, limits).await?,
+            waiting: Sorting::open(sorter, "statements to label", false).await?,
+            mentions: Sorting::open(sorter, "mentions", true).await?,
+            tops: Sorting::open(sorter, "nodes near labels", true).await?,
+            sorter,
+        };
         while let Some(entry) = statements.next().await? {
-            let digest = entry.digest();
-            // bounded: by the terms of one statement.
-            let mut nodes = Vec::new();
-            entry.each_node(&mut |node| nodes.push(NodeDigest::of(node)));
-            if nodes.is_empty() {
-                Self::entry(&mut done, entry).await?;
-                continue;
+            let row = AncestorRow::find(&mut tops, entry.subject()).await?;
+            let top = row.map_or(entry.subject(), |row| &row.ancestor);
+            // What is not connected to a label is placed as it is.
+            let mut is_connected = connected.may_have(top);
+            entry.each_node(&mut |node| is_connected |= connected.may_have_node(node));
+            if is_connected {
+                this.wait(entry, row).await?;
+            } else {
+                let top = row.map(|row| row.ancestor.clone());
+                placing.push(top, entry).await?;
             }
-            if let Entry::Statement(triple) = &entry {
-                labels.statement(triple).await?;
-            }
-            for node in nodes {
-                let digest = digest.clone();
-                let row = MentionRow { node, digest };
-                let bytes = 2 * size_of::<MentionRow>();
-                mentions.push(row.clone(), row, bytes).await?;
-            }
-            let bytes = size_of::<StatementDigest>() + entry.retained_bytes();
-            waiting.push(digest, entry, bytes).await?;
         }
-        let mut labels = labels.finish(labelled).await?;
+        tops.close().await?;
+        this.finish(nodes, placing).await
+    }
+
+    /// Keep an entry until the labels are known.
+    async fn wait(&mut self, entry: Entry, row: Option<&AncestorRow>) -> Result<(), OrderingError> {
+        if let Some(row) = row {
+            Self::top(&mut self.tops, row.clone()).await?;
+        }
+        if let Entry::Statement(triple) = &entry {
+            self.labels.statement(triple).await?;
+        }
+        let digest = entry.digest();
+        // bounded: by the terms of one statement.
+        let mut nodes = Vec::new();
+        entry.each_node(&mut |node| nodes.push(NodeDigest::of(node)));
+        for node in nodes {
+            let digest = digest.clone();
+            let row = MentionRow { node, digest };
+            let bytes = 2 * size_of::<MentionRow>();
+            self.mentions.push(row.clone(), row, bytes).await?;
+        }
+        let bytes = size_of::<StatementDigest>() + entry.retained_bytes();
+        self.waiting.push(digest, entry, bytes).await
+    }
+
+    async fn finish(
+        self,
+        nodes: Sorted<BlankNodeId<String>>,
+        placing: &mut Placing<'_>,
+    ) -> Result<(), OrderingError> {
+        let sorter = self.sorter;
+        let mut labels = self.labels.finish(nodes).await?;
         let mut again = Sorting::open(sorter, "labels for subjects", false).await?;
         let mut renames = Sorting::open(sorter, "labels for statements", false).await?;
-        let mut mentions = mentions.finish().await?;
+        let mut mentions = self.mentions.finish().await?;
         while let Some(label) = labels.next().await? {
             while let Some(mention) = mentions.peek().await? {
                 if mention.node > label.node {
@@ -95,11 +131,12 @@ impl Relabelling {
             again.push(label.node, label, bytes).await?;
         }
         mentions.close().await?;
-        Self::rename(&mut done, waiting.finish().await?, renames.finish().await?).await?;
-        Ok(Self {
-            statements: done.finish().await?,
-            tops: Self::rename_tops(sorter, tops, again.finish().await?).await?,
-        })
+        let mut done = Sorting::open(sorter, "labelled statements", true).await?;
+        let waiting = self.waiting.finish().await?;
+        Self::rename(&mut done, waiting, renames.finish().await?).await?;
+        let tops = self.tops.finish().await?;
+        let tops = Self::rename_tops(sorter, tops, again.finish().await?).await?;
+        placing.merge(done.finish().await?, tops).await
     }
 
     async fn entry(

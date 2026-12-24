@@ -21,9 +21,6 @@ use {
     std::fmt::Write as _,
 };
 
-/// The blank nodes that need a label, in any order.
-pub(crate) type Labelled = Sorted<BlankNodeId<String>>;
-
 /// The label of a blank node of the source.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct LabelRow {
@@ -78,7 +75,8 @@ struct RankRow {
     node: NodeDigest,
 }
 
-/// Collects the statements that have blank nodes, and finds the labels.
+/// Collects the statements that are connected to a blank node with a label,
+/// and finds the labels.
 pub(crate) struct Labels {
     sorter: SorterHandle,
     limits: OrderingLimits,
@@ -125,7 +123,7 @@ impl Labels {
     /// Find the label of every blank node in `labelled`.
     pub(crate) async fn finish(
         mut self,
-        mut labelled: Labelled,
+        mut labelled: Sorted<BlankNodeId<String>>,
     ) -> Result<Sorted<LabelRow>, OrderingError> {
         while let Some(node) = labelled.next().await? {
             let digest = NodeDigest::of(&node);
