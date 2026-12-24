@@ -373,3 +373,33 @@ async fn the_order_of_comments_does_not_decide_between_equal_nodes() {
         assert_eq!(texts.len(), 1, "{texts:#?}");
     }
 }
+
+/// Where several comments cannot end one line they go above it, and one on
+/// the type can go above the node. Neither may change the order.
+#[tokio::test]
+async fn moving_comments_up_does_not_change_the_order() {
+    const TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+    let graph = Graph::parse(&[
+        ("_:x", TYPE, "urn:T"),
+        ("_:x", "urn:p", "\"1"),
+        ("_:y", TYPE, "urn:T"),
+        ("_:y", "urn:p", "\"1"),
+    ]);
+    for number in 0..20 {
+        let mut orders = Vec::new();
+        // At the end of the lines, and where writing puts them. On the type
+        // is above the subject in RDF/XML.
+        for (on_type, on_value) in [(4, 4), (3, 3), (0, 3)] {
+            let mut notes = Notes::on(&graph);
+            for (node, mark) in [(0, "x"), (2, "y")] {
+                notes.add(node, on_type, &format!("{mark}{number} type"));
+                notes.add(node + 1, on_value, &format!("{mark}{number} one"));
+                notes.add(node + 1, on_value, &format!("{mark}{number} two"));
+            }
+            let text = notes.show().await;
+            orders.push(text.find(" x").unwrap() < text.find(" y").unwrap());
+        }
+        orders.dedup();
+        assert_eq!(orders.len(), 1, "{number}");
+    }
+}
