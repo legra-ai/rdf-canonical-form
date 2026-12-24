@@ -2,7 +2,7 @@
 
 use {
     super::{node::Node, value::Value},
-    crate::{CommentPlace, comment::PlacedComment, row::StatementDigest},
+    crate::{CommentPlace, comment::PlacedComment, row::StatementDigest, vocabulary::RDF_TYPE},
     rdf_structural_model::{BlankNodeId, Subject, Term, Triple},
     std::collections::HashMap,
 };
@@ -12,7 +12,9 @@ use {
 ///
 /// A document that is written and read again must give the same keys. So they
 /// are made in the order in which comments are written, and leave out what
-/// writing may change: whether a comment is at the end of a line or above it.
+/// writing may change: whether a comment is at the end of a line or above it,
+/// and whether it is on a node or on the type that names its element in
+/// RDF/XML.
 #[derive(Default)]
 pub(super) struct CommentKeys {
     /// The comments of each node itself.
@@ -23,13 +25,13 @@ pub(super) struct CommentKeys {
 #[derive(Default)]
 struct OwnKey {
     comments: blake3::Hasher,
-    /// Whether an empty line follows the comments above the subject. Only a
+    /// The comments above the subject with an empty line after them. Only a
     /// top-level subject keeps those lines.
     lines: blake3::Hasher,
 }
 
 /// Where a comment is in the text of a node.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Section {
     Above,
     /// At this property or value.
@@ -41,13 +43,16 @@ enum Section {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Side {
     AboveValue,
+    /// One of several at the end of a line, of which none can stay there.
+    Lines,
     AboveSubject,
+    Type,
     Line,
 }
 
 impl CommentKeys {
     pub(super) fn of(comments: &[PlacedComment]) -> Self {
-        // bounded: by the byte limit of the top-level subject.
+        // bounded: by the byte limit of the top-level subject, as is `lines`.
         let mut sorted: Vec<_> = comments
             .iter()
             .filter_map(|it| {
@@ -55,6 +60,17 @@ impl CommentKeys {
                 Some((section, side, it.ordinal(), owner, it))
             })
             .collect();
+        let mut lines = HashMap::<_, usize>::new();
+        for (section, side, _, owner, _) in &sorted {
+            if *side == Side::Line {
+                *lines.entry((*section, *owner)).or_default() += 1;
+            }
+        }
+        for (section, side, _, owner, _) in &mut sorted {
+            if *side == Side::Line && lines[&(*section, *owner)] > 1 {
+                *side = Side::Lines;
+            }
+        }
         sorted.sort_by_key(|(section, side, ordinal, ..)| (*section, *side, *ordinal));
         let mut keys = Self::default();
         for (section, _, _, owner, PlacedComment { place, comment }) in sorted {
@@ -67,8 +83,9 @@ impl CommentKeys {
             let text = comment.text();
             own.comments.update(&(text.len() as u64).to_le_bytes());
             own.comments.update(text.as_bytes());
-            if matches!(place, CommentPlace::Subject(_)) {
-                own.lines.update(&[u8::from(comment.is_detached())]);
+            // Only these have an empty line to keep.
+            if comment.is_detached() && matches!(place, CommentPlace::Subject(_)) {
+                own.lines.update(blake3::hash(text.as_bytes()).as_bytes());
             }
         }
         keys
@@ -108,6 +125,9 @@ impl CommentKeys {
             }
             CommentPlace::Value(triple) | CommentPlace::ValueLine(triple) => triple.predicate(),
         };
+        if predicate.as_str() == RDF_TYPE {
+            return Some((subject, Section::Above, Side::Type));
+        }
         // The label of the subject depends on the source.
         let stand_in = Subject::Iri(predicate.clone());
         let object = object.cloned();
