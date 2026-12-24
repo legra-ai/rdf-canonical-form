@@ -2,6 +2,7 @@
 
 mod build;
 mod collection;
+mod comment_keys;
 mod comments;
 mod content_key;
 mod encode;

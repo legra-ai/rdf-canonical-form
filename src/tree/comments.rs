@@ -5,8 +5,8 @@ use {
         node::{Node, NodeId},
         value::Value,
     },
-    crate::{Comment, CommentPlace, comment::PlacedComment, row::StatementDigest},
-    rdf_structural_model::{BlankNodeId, Subject, Term, Triple},
+    crate::{Comment, CommentPlace, comment::PlacedComment},
+    rdf_structural_model::{BlankNodeId, Subject, Term},
     std::collections::{BTreeMap, HashMap},
 };
 
@@ -210,79 +210,5 @@ impl Value {
                 Subject::Extension(never) => match never {},
             },
         }
-    }
-}
-
-/// Tells nodes with the same content apart by the comments in them, so that
-/// their order does not depend on the source.
-#[derive(Default)]
-pub(super) struct CommentKeys {
-    /// The comments of each node itself.
-    // bounded: by the nodes of one tree.
-    own: HashMap<BlankNodeId<String>, blake3::Hasher>,
-}
-
-impl CommentKeys {
-    pub(super) fn of(comments: &[PlacedComment]) -> Self {
-        // bounded: by the byte limit of the top-level subject.
-        let mut sorted: Vec<_> = comments.iter().collect();
-        sorted.sort_by_key(|it| it.ordinal());
-        let mut keys = Self::default();
-        for PlacedComment { place, comment } in sorted {
-            keys.add(place, comment.text());
-        }
-        keys
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.own.is_empty()
-    }
-
-    fn add(&mut self, place: &CommentPlace, text: &str) {
-        let (kind, statement) = match place {
-            CommentPlace::Subject(_) => (0, None),
-            CommentPlace::Property(_, predicate) => (1, Some((predicate, None))),
-            CommentPlace::PropertyLine(_, predicate) => (2, Some((predicate, None))),
-            CommentPlace::Value(triple) => (3, Some((triple.predicate(), Some(triple.object())))),
-            CommentPlace::ValueLine(triple) => {
-                (4, Some((triple.predicate(), Some(triple.object()))))
-            }
-            CommentPlace::End(_) => (5, None),
-        };
-        // A comment on a blank node as a value belongs to that node here, for
-        // it is what tells the node from its siblings.
-        let (owner, statement) = match statement {
-            Some((_, Some(Term::BlankNode(value)))) => (value, None),
-            _ => match place.subject() {
-                Subject::BlankNode(subject) => (subject, statement),
-                _ => return,
-            },
-        };
-        let hasher = self.own.entry(owner.clone()).or_default();
-        hasher.update(&[kind]);
-        if let Some((predicate, object)) = statement {
-            // The label of the subject depends on the source.
-            let subject = Subject::Iri(predicate.clone());
-            let object = object.cloned();
-            let object = object.unwrap_or_else(|| Term::Iri(predicate.clone()));
-            let triple = Triple::new(subject, predicate.clone(), object);
-            hasher.update(&StatementDigest::of(&triple).into_bytes());
-        }
-        hasher.update(&(text.len() as u64).to_le_bytes());
-        hasher.update(text.as_bytes());
-    }
-
-    /// The key of the node at `at`, whose values are in order. `keys` has
-    /// those of the nodes after it.
-    pub(super) fn key(&self, nodes: &[Node], at: usize, keys: &[[u8; 32]]) -> [u8; 32] {
-        let mut hasher = match &nodes[at].subject {
-            Subject::BlankNode(label) => self.own.get(label).cloned().unwrap_or_default(),
-            _ => blake3::Hasher::new(),
-        };
-        let values = nodes[at].properties.iter().flat_map(|it| &it.values);
-        for child in values.filter_map(Value::node) {
-            hasher.update(&keys[child.0]);
-        }
-        *hasher.finalize().as_bytes()
     }
 }

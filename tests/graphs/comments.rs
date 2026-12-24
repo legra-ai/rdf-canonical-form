@@ -348,3 +348,28 @@ proptest! {
         });
     }
 }
+
+/// Writing a document puts the comments in the order of the statements, so
+/// their order in the source makes no difference.
+#[tokio::test]
+async fn the_order_of_comments_does_not_decide_between_equal_nodes() {
+    let graph = Graph::parse(&[
+        ("_:x", "urn:p", "\"1"),
+        ("_:x", "urn:q", "\"1"),
+        ("_:y", "urn:p", "\"1"),
+        ("_:y", "urn:q", "\"1"),
+    ]);
+    for (one, other) in [("a", "b"), ("b", "a"), ("c", "d"), ("e", "f")] {
+        let mut texts = Vec::new();
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let mut notes = Notes::on(&graph);
+            for at in order {
+                let (statement, text) = [(0, one), (1, other), (2, other)][at];
+                notes.add(statement, 1, text);
+            }
+            texts.push(notes.show().await);
+        }
+        texts.dedup();
+        assert_eq!(texts.len(), 1, "{texts:#?}");
+    }
+}
