@@ -3,7 +3,7 @@
 use {
     super::{
         collection::Members,
-        comments::CommentKeys,
+        comment_keys::CommentKeys,
         encode::{KeyEncoder, KeyTooLong},
         node::{Node, NodeId},
         value::Value,

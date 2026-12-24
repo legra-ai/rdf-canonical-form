@@ -4,7 +4,8 @@ use {
     super::{
         build::Builder,
         collection::Members,
-        comments::{CommentKeys, NodeComments, Placement},
+        comment_keys::CommentKeys,
+        comments::{NodeComments, Placement},
         node::{Node, NodeId, Property},
         sort::Sorter,
     },

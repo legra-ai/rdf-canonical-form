@@ -8,7 +8,7 @@ use {
     super::{
         build::Builder,
         collection::Members,
-        comments::CommentKeys,
+        comment_keys::CommentKeys,
         encode::KeyEncoder,
         node::{Node, NodeId},
         sort::Sorter,

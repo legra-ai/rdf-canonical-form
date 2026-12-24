@@ -245,7 +245,7 @@ async fn a_collection_has_its_comments_by_member() {
         panic!("a collection");
     };
     let comments = tree.collection_comments(*head).unwrap();
-    let texts = |list: &[Comment]| {
+    let texts = |list: &[&Comment]| {
         let texts = list.iter().map(|it| it.text().to_owned());
         texts.collect::<Vec<_>>()
     };
@@ -255,7 +255,7 @@ async fn a_collection_has_its_comments_by_member() {
     assert_eq!(texts(member(1).above()), ["above y", "above y too"]);
     assert_eq!(texts(comments.end()), ["end"]);
     let head = tree.comments(*head).unwrap();
-    assert_eq!(texts(head.above()), ["above the collection"]);
+    assert_eq!(head.above()[0].text(), "above the collection");
 }
 
 /// More comments than the memory of the sorts holds.
@@ -346,5 +346,30 @@ proptest! {
             let ordered = Stage::new().in_form_1().commented(&graph, &comments).await;
             assert_eq!(Notes::text(ordered.unwrap()).await, text);
         });
+    }
+}
+
+/// Writing a document puts the comments in the order of the statements, so
+/// their order in the source makes no difference.
+#[tokio::test]
+async fn the_order_of_comments_does_not_decide_between_equal_nodes() {
+    let graph = Graph::parse(&[
+        ("_:x", "urn:p", "\"1"),
+        ("_:x", "urn:q", "\"1"),
+        ("_:y", "urn:p", "\"1"),
+        ("_:y", "urn:q", "\"1"),
+    ]);
+    for (one, other) in [("a", "b"), ("b", "a"), ("c", "d"), ("e", "f")] {
+        let mut texts = Vec::new();
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let mut notes = Notes::on(&graph);
+            for at in order {
+                let (statement, text) = [(0, one), (1, other), (2, other)][at];
+                notes.add(statement, 1, text);
+            }
+            texts.push(notes.show().await);
+        }
+        texts.dedup();
+        assert_eq!(texts.len(), 1, "{texts:#?}");
     }
 }
