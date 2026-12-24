@@ -8,13 +8,12 @@ use {
         entry::Entry,
         headers::Headers,
         labels::{LabelScope, Mentions, Relabelling},
+        placing::Placing,
         references::Referrers,
-        row::{AncestorRow, PlacedKey, PlacedRow, ReferenceRow, Referrer, Retained, StatementKey},
-        session::{Sorted, Sorting},
+        row::{ReferencePlace, ReferenceRow, Referrer, Retained, StatementKey},
+        session::Sorting,
     },
-    rdf_structural_model::{
-        BlankNodeId, MAX_TRIPLE_TERM_DEPTH, NestingDepth, Subject, Term, Triple,
-    },
+    rdf_structural_model::{BlankNodeId, MAX_TRIPLE_TERM_DEPTH, NestingDepth, Term, Triple},
     sort_governor::SorterHandle,
 };
 
@@ -75,18 +74,19 @@ impl OrderingStage {
         }
         match triple.object() {
             Term::BlankNode(node) => {
-                let referrer = Some(Referrer {
+                let place = ReferencePlace::Object(Referrer {
                     subject: triple.subject().clone(),
                     property: triple.predicate().clone(),
                 });
-                self.reference(node.clone(), referrer).await?;
+                self.reference(node.clone(), place).await?;
             }
             Term::Triple(nested) => {
                 // bounded: by the terms of one statement.
                 let mut nodes = Vec::new();
                 nested.each_node(&mut |node| nodes.push(node.clone()));
                 for node in nodes {
-                    self.reference(node, None).await?;
+                    let place = ReferencePlace::TripleTerm(triple.subject().clone());
+                    self.reference(node, place).await?;
                 }
             }
             Term::Iri(kind) => self.headers.observe(&triple, kind)?,
@@ -127,9 +127,9 @@ impl OrderingStage {
     async fn reference(
         &mut self,
         node: BlankNodeId<String>,
-        referrer: Option<Referrer>,
+        place: ReferencePlace,
     ) -> Result<(), OrderingError> {
-        let row = ReferenceRow { node, referrer };
+        let row = ReferenceRow { node, place };
         let bytes = 2 * row.retained_bytes();
         self.references.push(row.clone(), row, bytes).await
     }
@@ -174,56 +174,27 @@ impl OrderingStage {
     pub async fn finish(self) -> Result<OrderedGraph, OrderingError> {
         let references = self.references.finish().await?;
         let referrers = Referrers::resolve(&self.sorter, self.order, references).await?;
-        let mut statements = self.statements.finish().await?;
+        let statements = self.statements.finish().await?;
         let found = match referrers {
             Referrers::Resolved(found) => *found,
             Referrers::Cycle(node) => {
                 return Err(Referrers::cycle(node, statements).await?);
             }
         };
-        let mut tops = found.tops;
-        if let Some(labelled) = found.labelled {
-            let relabelled =
-                Relabelling::apply(&self.sorter, self.limits, statements, tops, labelled).await?;
-            statements = relabelled.statements;
-            tops = relabelled.tops;
+        let mut placing = Placing::open(&self.sorter, &self.headers).await?;
+        match found.labelled {
+            None => placing.merge(statements, found.tops).await?,
+            Some(labelled) => {
+                let (sorter, limits) = (&self.sorter, self.limits);
+                let tops = found.tops;
+                let relabel =
+                    Relabelling::apply(sorter, limits, statements, tops, labelled, &mut placing);
+                Box::pin(relabel).await?;
+            }
         }
-        let placed = Self::place(&self.sorter, &self.headers, &mut statements, tops).await?;
+        let placed = placing.finish().await?;
         let ontology = self.headers.into_first();
         OrderedGraph::open(self.sorter, self.order, self.limits, ontology, placed).await
-    }
-
-    /// Sort every statement under the top-level subject it belongs to.
-    async fn place(
-        sorter: &SorterHandle,
-        headers: &Headers,
-        statements: &mut Sorted<Entry>,
-        mut tops: Sorted<AncestorRow>,
-    ) -> Result<Sorted<PlacedRow>, OrderingError> {
-        let mut placed = Sorting::open(sorter, "document order", false).await?;
-        while let Some(entry) = statements.next().await? {
-            let top = match entry.subject() {
-                Subject::BlankNode(node) => {
-                    // Both sides are ordered by blank node.
-                    while tops.peek().await?.is_some_and(|row| row.node < *node) {
-                        tops.next().await?;
-                    }
-                    tops.peek()
-                        .await?
-                        .filter(|row| row.node == *node)
-                        .map(|row| row.ancestor.clone())
-                }
-                _ => None,
-            };
-            let digest = entry.digest();
-            let row = PlacedRow::new(top, entry);
-            let (tier, top) = headers.place(row.top());
-            let key = PlacedKey { tier, top, digest };
-            let bytes = size_of::<PlacedKey>() + key.top.retained_bytes() + row.retained_bytes();
-            placed.push(key, row, bytes).await?;
-        }
-        tops.close().await?;
-        placed.finish().await
     }
 
     fn unordered(triple: Triple, term: UnorderedTerm) -> OrderingError {

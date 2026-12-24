@@ -9,6 +9,7 @@ mod key;
 mod labels;
 mod limits;
 mod order;
+mod placing;
 mod references;
 mod row;
 mod session;

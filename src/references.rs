@@ -7,8 +7,8 @@ use {
     crate::{
         DocumentOrder, OrderingError, Reference, References,
         entry::Entry,
-        labels::Labelled,
-        row::{AncestorRow, ReferenceRow, Referrer, Retained},
+        labels::{Labelled, Labelling},
+        row::{AncestorRow, ReferencePlace, ReferenceRow, Referrer},
         session::{Sorted, Sorting},
     },
     climb::{Counts, Table},
@@ -44,8 +44,8 @@ impl Referrers {
         order: DocumentOrder,
         references: Sorted<ReferenceRow>,
     ) -> Result<Self, OrderingError> {
-        let mut labelled = Sorting::open(sorter, "nodes to label", true).await?;
-        let (table, mut labels) = Self::parents(sorter, order, references, &mut labelled).await?;
+        let mut labelled = Labelling::open(sorter).await?;
+        let table = Self::parents(sorter, order, references, &mut labelled).await?;
         let mut table = table.climb(sorter).await?;
         if table.counts.open > 0 {
             // Every row that is still open leads to a cycle, and its ancestor
@@ -53,18 +53,11 @@ impl Referrers {
             if order == DocumentOrder::RdfToolkit {
                 return Self::first_on_cycle(table).await;
             }
-            let (cut, count) = table.cut(sorter, &mut labelled).await?;
-            labels += count;
-            table = cut.climb(sorter).await?;
+            table = table.cut(sorter, &mut labelled).await?;
+            table = table.climb(sorter).await?;
         }
-        Ok(Self::Resolved(Box::new(Places {
-            tops: table.rows,
-            labelled: if labels > 0 {
-                Some(labelled.finish().await?)
-            } else {
-                None
-            },
-        })))
+        let (tops, labelled) = labelled.finish(sorter, table.rows).await?;
+        Ok(Self::Resolved(Box::new(Places { tops, labelled })))
     }
 
     async fn first_on_cycle(mut table: Table) -> Result<Self, OrderingError> {
@@ -77,21 +70,20 @@ impl Referrers {
         unreachable!("an open row has a blank node as ancestor")
     }
 
-    /// The parent of each node that can be nested, and the number of those
-    /// that need a label instead.
+    /// The parent of each node that can be nested. The others go to
+    /// `labelled`.
     async fn parents(
         sorter: &SorterHandle,
         order: DocumentOrder,
         mut references: Sorted<ReferenceRow>,
-        labelled: &mut Sorting<BlankNodeId<String>, BlankNodeId<String>>,
-    ) -> Result<(Table, u64), OrderingError> {
+        labelled: &mut Labelling,
+    ) -> Result<Table, OrderingError> {
         let mut table = Sorting::open(sorter, "parents", false).await?;
         let mut counts = Counts::default();
-        let mut labels = 0;
-        while let Some(ReferenceRow { node, referrer }) = references.next().await? {
+        while let Some(ReferenceRow { node, place }) = references.next().await? {
             let is_shared = references.peek().await?.is_some_and(|it| it.node == node);
-            match referrer {
-                Some(referrer) if !is_shared => {
+            match place {
+                ReferencePlace::Object(referrer) if !is_shared => {
                     let row = AncestorRow {
                         node,
                         is_top: matches!(referrer.subject, Subject::Iri(_)),
@@ -100,21 +92,22 @@ impl Referrers {
                     };
                     counts.push(&mut table, row).await?;
                 }
-                Some(referrer) if order == DocumentOrder::RdfToolkit => {
+                ReferencePlace::Object(referrer) if order == DocumentOrder::RdfToolkit => {
                     return Err(Self::shared(node, referrer, references).await?);
                 }
-                _ => {
+                place => {
+                    labelled.mentioned_under(place.subject()).await?;
                     while references.peek().await?.is_some_and(|it| it.node == node) {
-                        references.next().await?;
+                        if let Some(row) = references.next().await? {
+                            labelled.mentioned_under(row.place.subject()).await?;
+                        }
                     }
-                    labels += 1;
-                    let bytes = 2 * node.retained_bytes();
-                    labelled.push(node.clone(), node, bytes).await?;
+                    labelled.add(node).await?;
                 }
             }
         }
         let rows = table.finish().await?;
-        Ok((Table { rows, counts }, labels))
+        Ok(Table { rows, counts })
     }
 
     async fn shared(
@@ -128,7 +121,7 @@ impl Referrers {
             if row.node != node {
                 break;
             }
-            if let Some(referrer) = row.referrer {
+            if let ReferencePlace::Object(referrer) = row.place {
                 references.add(referrer.into_reference());
             }
         }

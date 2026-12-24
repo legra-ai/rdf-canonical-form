@@ -270,3 +270,56 @@ async fn the_scope_of_labels_is_reserved() {
     let error = Stage::new().in_form_1().order(&graph).await.unwrap_err();
     assert!(matches!(error, OrderingError::ReservedScope { .. }));
 }
+
+/// Most statements of a graph have nothing to do with its labels. Those that
+/// do are found through lists, cycles and triple terms, however deep.
+#[tokio::test]
+async fn labels_say_all_that_they_are_connected_to() {
+    let mut graph = Graph::parse(&[
+        // Reached from below: `_:x` is nested under a nested node.
+        ("urn:a", "urn:p", "_:1"),
+        ("_:1", "urn:p", "_:2"),
+        ("_:1", "urn:q", "\"beside"),
+        ("_:2", "urn:p", "_:x"),
+        ("urn:b", "urn:p", "_:x"),
+        // Reached from above.
+        ("_:x", "urn:p", "_:3"),
+        ("_:3", "urn:p", "_:4"),
+        ("_:4", "urn:p", "\"below"),
+        // A cycle with a way in and a way out.
+        ("_:5", "urn:p", "_:6"),
+        ("_:6", "urn:p", "_:7"),
+        ("_:7", "urn:p", "_:6"),
+        ("_:7", "urn:p", "_:8"),
+        ("_:8", "urn:p", "\"out"),
+        ("_:top", "urn:p", "_:5"),
+        // The subject of a triple term, which a nested node says.
+        ("urn:c", "urn:p", "_:9"),
+        ("_:9", "urn:q", "\"says"),
+        ("_:10", "urn:p", "\"term"),
+        // Not connected to any label.
+        ("urn:a", "urn:q", "_:11"),
+        ("_:11", "urn:p", "_:12"),
+        ("_:12", "urn:p", "\"far"),
+        ("_:13", "urn:p", "_:14"),
+        ("_:14", "urn:p", "\"away"),
+    ]);
+    let subject = |at: usize| graph.0[at].subject().clone();
+    let property = graph.0[0].predicate().clone();
+    let (says, term) = (subject(15), subject(16));
+    let nested = Triple::new(term, property.clone(), graph.0[2].object().clone());
+    graph
+        .0
+        .push(Triple::new(says, property, Term::triple(nested)));
+    let text = order(&graph).await;
+    let labels: Vec<_> = text.lines().filter(|it| it.starts_with("_:")).collect();
+    assert_eq!(
+        labels,
+        [
+            "_:cf06218bebce74eef",
+            "_:cab0007ba4e77f583",
+            "_:c5f0ae122b56c76ab"
+        ]
+    );
+    assert_eq!(order(&graph.reversed()).await, text);
+}

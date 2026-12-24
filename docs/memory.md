@@ -18,7 +18,8 @@ Outside that budget, three things are in memory:
   comments;
 - the IRIs that the graph declares as ontologies;
 - in form 1, one group of connected blank nodes at a time, if some of them need
-  a label. Two blank nodes are connected if one statement has both.
+  a label. Two blank nodes are connected if one statement has both. One more
+  mebibyte then tells which statements the labels do not depend on.
 
 `OrderingLimits` bounds them. Reaching a bound is an error for which
 `OrderingError::is_budget` is true, not a wrong result.
