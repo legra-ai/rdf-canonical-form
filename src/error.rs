@@ -133,6 +133,13 @@ pub enum Budget {
         /// The limit.
         limit: usize,
     },
+    /// Triple terms nest deeper than the data model can read back from the
+    /// disk.
+    #[error("triple terms nest deeper than {limit} levels")]
+    TripleDepth {
+        /// The limit.
+        limit: usize,
+    },
     /// See
     /// [`OrderingLimits::with_component_bytes`](crate::OrderingLimits::with_component_bytes).
     #[error(
