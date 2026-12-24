@@ -8,11 +8,7 @@ use {
     },
     iri_rfc3987::Iri,
     rdf_structural_model::{BlankNodeId, LanguageTag, Literal, Subject, Term, Triple},
-    std::{
-        collections::BTreeSet,
-        fmt::Write as _,
-        path::{Path, PathBuf},
-    },
+    std::{collections::BTreeSet, fmt::Write as _},
 };
 
 /// Reads one line of N-Quads.
@@ -125,27 +121,36 @@ fn canonical(input: &str, work: usize) -> Result<String, Exhausted> {
     Ok(lines.concat())
 }
 
+macro_rules! cases {
+    ($($number:literal)*) => {
+        [$((
+            $number,
+            include_str!(concat!("../../tests/rdf-canon/test", $number, "-in.nq")),
+            include_str!(concat!("../../tests/rdf-canon/test", $number, "-rdfc10.nq")),
+        )),*]
+    };
+}
+
+const WORK: usize = 64 * 1024 * 1024;
+
 #[test]
 fn w3c_evaluation_tests() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rdf-canon");
-    let mut inputs: Vec<PathBuf> = std::fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.to_string_lossy().ends_with("-in.nq"))
-        .collect();
-    inputs.sort();
-    let mut passed = 0;
-    for input in inputs {
-        let name = input.to_string_lossy().replace("-in.nq", "-rdfc10.nq");
-        let text = std::fs::read_to_string(&input).unwrap();
-        let found = canonical(&text, 64 * 1024 * 1024);
-        // One test has no result: it must be given up.
-        let Ok(expected) = std::fs::read_to_string(&name) else {
-            assert!(found.is_err(), "{name}");
-            continue;
-        };
-        assert_eq!(found.unwrap(), expected, "{name}");
-        passed += 1;
+    let cases = cases! {
+        "001" "002" "003" "004" "005" "006" "008" "009" "010" "011" "013" "014"
+        "016" "017" "018" "019" "020" "021" "022" "023" "024" "025" "026" "027"
+        "028" "029" "030" "033" "034" "035" "036" "038" "039" "040" "043" "044"
+        "045" "046" "047" "048" "053" "054" "055" "056" "057" "058" "059" "060"
+        "061" "062" "063" "064" "065" "066" "067" "068" "069" "070" "071" "072"
+        "073" "076" "077"
+    };
+    for (number, input, expected) in cases {
+        assert_eq!(canonical(input, WORK).unwrap(), expected, "test{number}");
     }
-    assert_eq!(passed, 63);
+}
+
+/// Ten blank nodes that all refer to each other.
+#[test]
+fn w3c_negative_test() {
+    let input = include_str!("../../tests/rdf-canon/test074-in.nq");
+    assert!(canonical(input, WORK).is_err());
 }

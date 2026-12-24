@@ -39,7 +39,8 @@ They can come in any order, and more than once.
 
 <!-- excerpt of tests/example.rs -->
 ```rust
-let mut stage = OrderingStage::open(sorter, DocumentOrder::Form1, OrderingLimits::default()).await?;
+let mut stage =
+    OrderingStage::open(sorter, DocumentOrder::Form1, OrderingLimits::default()).await?;
 for triple in statements {
     stage.insert(triple).await?;
 }
