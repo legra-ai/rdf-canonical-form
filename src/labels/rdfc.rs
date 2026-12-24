@@ -7,6 +7,7 @@
 
 use {
     super::{
+        explore::Exploration,
         line::{Line, NodeIndex},
         work::{Exhausted, Work},
     },
@@ -16,11 +17,11 @@ use {
 
 /// Gives blank nodes identifiers in the order in which they are asked for.
 #[derive(Debug, Clone)]
-struct Issuer {
+pub(super) struct Issuer {
     prefix: &'static str,
     // bounded: one entry per blank node of the component.
     issued: BTreeMap<NodeIndex, usize>,
-    order: Vec<NodeIndex>,
+    pub(super) order: Vec<NodeIndex>,
 }
 
 impl Issuer {
@@ -32,11 +33,11 @@ impl Issuer {
         }
     }
 
-    fn has(&self, node: NodeIndex) -> bool {
+    pub(super) fn has(&self, node: NodeIndex) -> bool {
         self.issued.contains_key(&node)
     }
 
-    fn issue(&mut self, node: NodeIndex) -> String {
+    pub(super) fn issue(&mut self, node: NodeIndex) -> String {
         let next = self.order.len();
         let number = *self.issued.entry(node).or_insert(next);
         if number == next {
@@ -45,32 +46,23 @@ impl Issuer {
         format!("_:{}{number}", self.prefix)
     }
 
-    fn get(&self, node: NodeIndex) -> Option<String> {
+    pub(super) fn get(&self, node: NodeIndex) -> Option<String> {
         let number = self.issued.get(&node)?;
         Some(format!("_:{}{number}", self.prefix))
     }
 }
 
 pub(super) struct Rdfc10<'a> {
-    lines: &'a [Line],
+    pub(super) lines: &'a [Line],
     /// The lines that mention each blank node.
     // bounded: by the byte limit of one component, as the lines are.
-    lines_of: Vec<Vec<usize>>,
+    pub(super) lines_of: Vec<Vec<usize>>,
     first_degree: Vec<String>,
-    canonical: Issuer,
-    work: &'a mut Work,
-}
-
-/// The outcome of the N-degree algorithm for one blank node.
-struct Explored {
-    hash: String,
-    issuer: Issuer,
+    pub(super) canonical: Issuer,
+    pub(super) work: &'a mut Work,
 }
 
 impl<'a> Rdfc10<'a> {
-    /// How deep the N-degree algorithm may call itself. It takes stack.
-    const MAX_DEPTH: usize = 256;
-
     /// The blank nodes of `lines`, of which there are `nodes`, in the order
     /// of their canonical identifiers `c14n0`, `c14n1` and so on.
     pub(super) fn order(
@@ -121,7 +113,7 @@ impl<'a> Rdfc10<'a> {
                 }
                 let mut issuer = Issuer::new("b");
                 issuer.issue(node);
-                explored.push(self.hash_n_degree(node, issuer, 0)?);
+                explored.push(Exploration::run(self, node, issuer)?);
             }
             explored.sort_by(|left, right| left.hash.cmp(&right.hash));
             for node in explored.into_iter().flat_map(|it| it.issuer.order) {
@@ -131,7 +123,7 @@ impl<'a> Rdfc10<'a> {
         Ok(())
     }
 
-    fn hash(&mut self, text: &str) -> Result<String, Exhausted> {
+    pub(super) fn hash(&mut self, text: &str) -> Result<String, Exhausted> {
         self.work.charge(text.len() + 64)?;
         let mut hash = String::with_capacity(64);
         for byte in Sha256::digest(text.as_bytes()) {
@@ -153,7 +145,7 @@ impl<'a> Rdfc10<'a> {
         self.hash(&lines.concat())
     }
 
-    fn hash_related(
+    pub(super) fn hash_related(
         &mut self,
         related: NodeIndex,
         line: &Line,
@@ -174,121 +166,5 @@ impl<'a> Rdfc10<'a> {
             None => input.push_str(&self.first_degree[related]),
         }
         self.hash(&input)
-    }
-
-    fn hash_n_degree(
-        &mut self,
-        node: NodeIndex,
-        mut issuer: Issuer,
-        depth: usize,
-    ) -> Result<Explored, Exhausted> {
-        if depth == Self::MAX_DEPTH {
-            return Err(Exhausted);
-        }
-        let mut related = BTreeMap::<String, Vec<NodeIndex>>::new();
-        let lines = self.lines;
-        for at in self.lines_of[node].clone() {
-            for mention in lines[at].mentions() {
-                if mention.node != node {
-                    let hash =
-                        self.hash_related(mention.node, &lines[at], &issuer, &mention.position)?;
-                    related.entry(hash).or_default().push(mention.node);
-                }
-            }
-        }
-        let mut data = String::new();
-        for (hash, nodes) in related {
-            data.push_str(&hash);
-            let mut chosen: Option<(String, Issuer)> = None;
-            let mut permutations = Permutations::new(nodes);
-            while let Some(nodes) = permutations.next() {
-                let found = self.path(nodes, &issuer, chosen.as_ref().map(|it| &*it.0), depth)?;
-                if let Some(found) = found {
-                    chosen = Some(found);
-                }
-            }
-            if let Some((path, best)) = chosen {
-                data.push_str(&path);
-                issuer = best;
-            }
-        }
-        Ok(Explored {
-            hash: self.hash(&data)?,
-            issuer,
-        })
-    }
-
-    /// The path for one order of the related nodes, unless `best` is
-    /// smaller.
-    fn path(
-        &mut self,
-        nodes: &[NodeIndex],
-        issuer: &Issuer,
-        best: Option<&str>,
-        depth: usize,
-    ) -> Result<Option<(String, Issuer)>, Exhausted> {
-        self.work
-            .charge(32 * (issuer.order.len() + nodes.len() + 1))?;
-        let is_worse =
-            |path: &str| best.is_some_and(|best| path.len() >= best.len() && path > best);
-        let mut issuer = issuer.clone();
-        let mut path = String::new();
-        let mut unexplored = Vec::new();
-        for node in nodes {
-            if let Some(identifier) = self.canonical.get(*node) {
-                path.push_str(&identifier);
-            } else {
-                if !issuer.has(*node) {
-                    unexplored.push(*node);
-                }
-                path.push_str(&issuer.issue(*node));
-            }
-            if is_worse(&path) {
-                return Ok(None);
-            }
-        }
-        for node in unexplored {
-            let explored = self.hash_n_degree(node, issuer.clone(), depth + 1)?;
-            path.push_str(&issuer.issue(node));
-            path.push('<');
-            path.push_str(&explored.hash);
-            path.push('>');
-            issuer = explored.issuer;
-            if is_worse(&path) {
-                return Ok(None);
-            }
-        }
-        let is_best = best.is_none_or(|best| *path < *best);
-        Ok(is_best.then_some((path, issuer)))
-    }
-}
-
-/// Every order of a list, one at a time, from the smallest to the largest.
-struct Permutations {
-    items: Vec<NodeIndex>,
-    is_first: bool,
-}
-
-impl Permutations {
-    fn new(mut items: Vec<NodeIndex>) -> Self {
-        items.sort_unstable();
-        Self {
-            items,
-            is_first: true,
-        }
-    }
-
-    fn next(&mut self) -> Option<&[NodeIndex]> {
-        if std::mem::take(&mut self.is_first) {
-            return Some(&self.items);
-        }
-        let pivot = self.items.windows(2).rposition(|pair| pair[0] < pair[1])?;
-        let next = self
-            .items
-            .iter()
-            .rposition(|item| *item > self.items[pivot])?;
-        self.items.swap(pivot, next);
-        self.items[pivot + 1..].reverse();
-        Some(&self.items)
     }
 }

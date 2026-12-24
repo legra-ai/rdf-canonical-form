@@ -145,8 +145,9 @@ impl Sorter {
         Ok(key)
     }
 
-    /// Nested nodes are visited recursively, so how deep they nest has a
-    /// limit. The cells of a collection are visited in a loop.
+    /// Every level of nesting is a level of indentation in the document, so
+    /// how deep nodes nest has a limit. The cells of a collection are on one
+    /// level.
     fn check_depth(&self) -> Result<(), OrderingError> {
         let collections = Members::written(self.order).collections(&self.nodes);
         let mut depth = vec![0_usize; self.nodes.len()];

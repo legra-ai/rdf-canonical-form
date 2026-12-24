@@ -2,7 +2,7 @@
 
 use {
     crate::{
-        DocumentOrder, OrderedGraph, OrderingError, OrderingLimits, UnorderedTerm,
+        Budget, DocumentOrder, OrderedGraph, OrderingError, OrderingLimits, UnorderedTerm,
         headers::Headers,
         labels::{LabelScope, Mentions, Relabelling},
         references::Referrers,
@@ -12,7 +12,9 @@ use {
         },
         session::{Sorted, Sorting},
     },
-    rdf_structural_model::{BlankNodeId, Subject, Term, Triple},
+    rdf_structural_model::{
+        BlankNodeId, MAX_TRIPLE_TERM_DEPTH, NestingDepth, Subject, Term, Triple,
+    },
     sort_governor::SorterHandle,
 };
 
@@ -57,7 +59,7 @@ impl OrderingStage {
     /// In the order of rdf-toolkit, [`OrderingError::UnorderedTerm`] for a
     /// triple term or a literal with a base direction. In form 1,
     /// [`OrderingError::ReservedScope`] for a blank node whose scope this
-    /// crate uses itself. And the errors of the sorts. The stage cannot go on
+    /// crate uses itself, and [`Budget::TripleDepth`]. And the errors of the sorts. The stage cannot go on
     /// after an error.
     pub async fn insert(&mut self, triple: Triple) -> Result<(), OrderingError> {
         match self.order {
@@ -66,7 +68,10 @@ impl OrderingStage {
                     return Err(Self::unordered(triple, term));
                 }
             }
-            DocumentOrder::Form1 => Self::check_scopes(&triple)?,
+            DocumentOrder::Form1 => {
+                Self::check_depth(&triple)?;
+                Self::check_scopes(&triple)?;
+            }
         }
         match triple.object() {
             Term::BlankNode(node) => {
@@ -102,6 +107,20 @@ impl OrderingStage {
         let row = ReferenceRow { node, referrer };
         let bytes = 2 * row.retained_bytes();
         self.references.push(row.clone(), row, bytes).await
+    }
+
+    /// Triple terms are visited recursively from here on.
+    fn check_depth(triple: &Triple) -> Result<(), OrderingError> {
+        let mut depth = NestingDepth::ROOT;
+        let mut object = triple.object();
+        while let Term::Triple(nested) = object {
+            let limit = MAX_TRIPLE_TERM_DEPTH.get();
+            depth = depth
+                .descend()
+                .map_err(|_| OrderingError::Budget(Budget::TripleDepth { limit }))?;
+            object = nested.object();
+        }
+        Ok(())
     }
 
     fn check_scopes(triple: &Triple) -> Result<(), OrderingError> {

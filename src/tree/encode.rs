@@ -21,6 +21,9 @@ use {
 /// Where the comparator finds two nested blank nodes equal it falls back on
 /// the labels of the parser, so its result depends on the source. The key
 /// goes on with the rest of the content instead.
+///
+/// The nodes nest as deep as the input has them, so this keeps a stack of its
+/// own.
 pub(super) struct KeyEncoder<'a> {
     nodes: &'a [Node],
     collections: &'a [bool],
@@ -29,7 +32,24 @@ pub(super) struct KeyEncoder<'a> {
     seen: HashSet<Vec<u8>>,
     /// Whether the key leaves out something that the nodes say.
     is_lossy: bool,
-    limit: usize,
+    // bounded: by the properties and values of the nodes.
+    open: Vec<Task<'a>>,
+}
+
+/// What is left to encode for [`KeyEncoder`].
+#[derive(Clone, Copy)]
+enum Task<'a> {
+    Node(NodeId),
+    /// A cell of a collection and the cells after it.
+    Cell(NodeId),
+    Property(&'a Property),
+    Value(&'a Value),
+    /// The end of the set of values that starts at a place in the key.
+    EndSet {
+        start: usize,
+        is_plain: bool,
+    },
+    End,
 }
 
 /// The key would be longer than the limit.
@@ -69,9 +89,14 @@ impl<'a> KeyEncoder<'a> {
             key: SortKey::default(),
             seen: HashSet::new(),
             is_lossy: false,
-            limit,
+            open: vec![Task::Node(node)],
         };
-        encoder.node(node)?;
+        while let Some(task) = encoder.open.pop() {
+            encoder.step(task);
+            if encoder.key.len() > limit {
+                return Err(KeyTooLong);
+            }
+        }
         if encoder.is_lossy {
             // Make the order total: append everything, in plain form.
             let left = limit.saturating_sub(encoder.key.len());
@@ -80,73 +105,59 @@ impl<'a> KeyEncoder<'a> {
         Ok(encoder.key)
     }
 
-    fn check(&self) -> Result<(), KeyTooLong> {
-        if self.key.len() > self.limit {
-            Err(KeyTooLong)
-        } else {
-            Ok(())
+    fn step(&mut self, task: Task<'a>) {
+        match task {
+            Task::Node(node) => self.node(node),
+            Task::Cell(cell) => self.cell(&self.nodes[cell.0]),
+            Task::Property(property) => {
+                self.key.marker(Self::PLAIN);
+                self.key.text(Self::ORDER, property.predicate.as_str());
+                let is_plain = property.values.iter().all(|value| value.node().is_none());
+                let start = self.key.len();
+                self.open.push(Task::EndSet { start, is_plain });
+                self.open
+                    .extend(property.values.iter().rev().map(Task::Value));
+            }
+            Task::Value(Value::Node(node)) => {
+                self.key.marker(Self::BLANK);
+                self.open.push(Task::Node(*node));
+            }
+            Task::Value(value) => Self::plain_value(&mut self.key, value),
+            Task::EndSet { start, is_plain } => self.end_set(start, is_plain),
+            Task::End => self.key.marker(Self::END),
         }
     }
 
-    fn node(&mut self, id: NodeId) -> Result<(), KeyTooLong> {
+    fn node(&mut self, id: NodeId) {
         let node = &self.nodes[id.0];
         if node.properties.is_empty() {
             self.key.marker(Self::EMPTY);
         } else if self.collections[id.0] {
             self.key.marker(Self::COLLECTION);
-            self.collection(id)?;
+            self.open.push(Task::Cell(id));
         } else {
             self.key.marker(Self::OTHER);
-            for property in &node.properties {
-                self.key.marker(Self::PLAIN);
-                self.key.text(Self::ORDER, property.predicate.as_str());
-                self.set(property)?;
-            }
-            self.key.marker(Self::END);
+            self.open.push(Task::End);
+            self.open
+                .extend(node.properties.iter().rev().map(Task::Property));
         }
-        self.check()
     }
 
-    fn collection(&mut self, first: NodeId) -> Result<(), KeyTooLong> {
-        let mut next = Some(first);
-        while let Some(cell) = next.map(|cell| &self.nodes[cell.0]) {
-            let members = cell.values(RDF_FIRST);
-            // A type, or a cell without exactly one member, does not show.
-            self.is_lossy |= members.len() != 1 || cell.properties.len() != 2;
-            for member in members {
-                self.value(member)?;
-            }
-            next = cell.rest();
-        }
-        self.key.marker(Self::END);
-        Ok(())
+    fn cell(&mut self, cell: &'a Node) {
+        let members = cell.values(RDF_FIRST);
+        // A type, or a cell without exactly one member, does not show.
+        self.is_lossy |= members.len() != 1 || cell.properties.len() != 2;
+        self.open.push(cell.rest().map_or(Task::End, Task::Cell));
+        self.open.extend(members.iter().rev().map(Task::Value));
     }
 
-    fn set(&mut self, property: &Property) -> Result<(), KeyTooLong> {
-        let start = self.key.len();
-        let mut is_plain = true;
-        for value in &property.values {
-            is_plain &= value.node().is_none();
-            self.value(value)?;
-        }
+    fn end_set(&mut self, start: usize, is_plain: bool) {
         self.key.marker(Self::END);
         if is_plain && !self.seen.insert(self.key.since(start).to_vec()) {
             self.key.truncate(start);
             self.key.marker(Self::SEEN);
             self.is_lossy = true;
         }
-        Ok(())
-    }
-
-    fn value(&mut self, value: &Value) -> Result<(), KeyTooLong> {
-        match value {
-            Value::Node(node) => {
-                self.key.marker(Self::BLANK);
-                self.node(*node)?;
-            }
-            _ => Self::plain_value(&mut self.key, value),
-        }
-        self.check()
     }
 
     fn plain_value(key: &mut SortKey, value: &Value) {
