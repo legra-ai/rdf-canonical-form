@@ -3,7 +3,8 @@
 use {
     iri_rfc3987::Iri,
     rdf_canonical_form::{
-        NodeId, OrderedGraph, OrderingError, OrderingLimits, OrderingStage, SubjectTree, Value,
+        DocumentOrder, NodeId, OrderedGraph, OrderingError, OrderingLimits, OrderingStage,
+        SubjectTree, Value,
     },
     rdf_structural_model::{
         BlankNodeId, LanguageTag, Literal, LiteralFacets, Subject, Term, Triple,
@@ -31,7 +32,7 @@ impl Random {
 
 /// The statements of a graph, in some order.
 #[derive(Clone)]
-pub struct Graph(Vec<Triple>);
+pub struct Graph(pub Vec<Triple>);
 
 impl Graph {
     /// Subjects and objects are `_:label` or an IRI. An object can also be
@@ -102,7 +103,7 @@ impl Graph {
             triples.swap(at, random.below(at + 1));
         }
         let mut labels = BTreeMap::new();
-        let mut rename = |node: &BlankNodeId<String>| {
+        let rename = &mut |node: &BlankNodeId<String>| {
             let next = labels.len();
             let salt = random.below(1000);
             let label = labels
@@ -111,18 +112,26 @@ impl Graph {
             BlankNodeId::try_new(node.scope().clone(), label.clone()).unwrap()
         };
         for triple in &mut triples {
-            let (subject, predicate, object) = triple.clone().into_parts();
-            let subject = match subject {
-                Subject::BlankNode(node) => Subject::BlankNode(rename(&node)),
-                other => other,
-            };
-            let object = match object {
-                Term::BlankNode(node) => Term::BlankNode(rename(&node)),
-                other => other,
-            };
-            *triple = Triple::new(subject, predicate, object);
+            *triple = Self::renamed(triple.clone(), rename);
         }
         Self(triples)
+    }
+
+    pub fn renamed(
+        triple: Triple,
+        rename: &mut dyn FnMut(&BlankNodeId<String>) -> BlankNodeId<String>,
+    ) -> Triple {
+        let (subject, predicate, object) = triple.into_parts();
+        let subject = match subject {
+            Subject::BlankNode(node) => Subject::BlankNode(rename(&node)),
+            other => other,
+        };
+        let object = match object {
+            Term::BlankNode(node) => Term::BlankNode(rename(&node)),
+            Term::Triple(nested) => Term::triple(Self::renamed(*nested, rename)),
+            other => other,
+        };
+        Triple::new(subject, predicate, object)
     }
 
     fn iri(text: &str) -> Iri<String> {
@@ -152,6 +161,7 @@ impl Graph {
 /// Orders graphs.
 pub struct Stage {
     sorter: SorterHandle,
+    order: DocumentOrder,
     limits: OrderingLimits,
 }
 
@@ -169,11 +179,20 @@ impl Stage {
             Arc::new(StaticPressure::new(memory, 0)),
             std::env::temp_dir(),
         );
-        Self { sorter, limits }
+        Self {
+            sorter,
+            order: DocumentOrder::RdfToolkit,
+            limits,
+        }
+    }
+
+    pub fn in_form_1(mut self) -> Self {
+        self.order = DocumentOrder::Form1;
+        self
     }
 
     pub async fn graph(&self, graph: &Graph) -> Result<OrderedGraph, OrderingError> {
-        let mut stage = OrderingStage::open(self.sorter.clone(), self.limits).await?;
+        let mut stage = OrderingStage::open(self.sorter.clone(), self.order, self.limits).await?;
         for triple in &graph.0 {
             stage.insert(triple.clone()).await?;
         }
@@ -187,7 +206,10 @@ impl Stage {
         while let Some(tree) = graph.next_subject().await? {
             match tree.subject(tree.top()) {
                 Subject::Iri(iri) => writeln!(text, "<{iri}>").unwrap(),
-                _ => text.push_str("[]\n"),
+                _ => match tree.label(tree.top()) {
+                    Some(label) => writeln!(text, "_:{label}").unwrap(),
+                    None => text.push_str("[]\n"),
+                },
             }
             Self::write(&mut text, &tree, tree.top(), 1);
         }
@@ -210,6 +232,8 @@ impl Stage {
                     }
                     Value::Iri(iri) => writeln!(text, "<{iri}>").unwrap(),
                     Value::Literal(literal) => Self::literal(text, literal),
+                    Value::Label(node) => writeln!(text, "_:{}", node.label()).unwrap(),
+                    Value::Triple(triple) => writeln!(text, "{triple:?}").unwrap(),
                     Value::Node(nested) => {
                         text.push_str("[]\n");
                         Self::write(text, tree, *nested, level + 1);

@@ -39,7 +39,8 @@ They can come in any order, and more than once.
 
 <!-- excerpt of tests/example.rs -->
 ```rust
-let mut stage = OrderingStage::open(sorter, OrderingLimits::default()).await?;
+let mut stage =
+    OrderingStage::open(sorter, DocumentOrder::Form1, OrderingLimits::default()).await?;
 for triple in statements {
     stage.insert(triple).await?;
 }
@@ -65,11 +66,17 @@ for property in tree.properties(node) {
         match value {
             Value::Iri(iri) => write!(text, "<{iri}>").unwrap(),
             Value::Literal(it) => write!(text, "{:?}", it.lexical()).unwrap(),
+            Value::Label(node) => write!(text, "_:{}", node.label()).unwrap(),
+            Value::Triple(triple) => write!(text, "{triple:?}").unwrap(),
             Value::Node(nested) => write_node(text, tree, *nested),
         }
     }
 }
 ```
+
+A blank node that several statements refer to is a `Value::Label`, and a
+top-level subject of its own if it says anything: `SubjectTree::label` returns
+its label there.
 
 `SubjectTree::collection` returns the members of a node that is an RDF
 collection, for syntaxes that have a short form for it.

@@ -3,7 +3,9 @@
 use std::{error::Error, fmt::Write as _, sync::Arc};
 
 use iri_rfc3987::Iri;
-use rdf_canonical_form::{NodeId, OrderingLimits, OrderingStage, SubjectTree, Value};
+use rdf_canonical_form::{
+    DocumentOrder, NodeId, OrderingLimits, OrderingStage, SubjectTree, Value,
+};
 use rdf_structural_model::{BlankNodeId, Literal, Subject, Term, Triple};
 use sort_governor::{SorterConfig, SorterHandle, StaticPressure};
 
@@ -14,6 +16,8 @@ fn write_node(text: &mut String, tree: &SubjectTree, node: NodeId) {
             match value {
                 Value::Iri(iri) => write!(text, "<{iri}>").unwrap(),
                 Value::Literal(it) => write!(text, "{:?}", it.lexical()).unwrap(),
+                Value::Label(node) => write!(text, "_:{}", node.label()).unwrap(),
+                Value::Triple(triple) => write!(text, "{triple:?}").unwrap(),
                 Value::Node(nested) => write_node(text, tree, *nested),
             }
         }
@@ -49,7 +53,8 @@ async fn a_graph_is_read_in_document_order() -> Result<(), Box<dyn Error>> {
         std::env::temp_dir(),
     );
 
-    let mut stage = OrderingStage::open(sorter, OrderingLimits::default()).await?;
+    let mut stage =
+        OrderingStage::open(sorter, DocumentOrder::Form1, OrderingLimits::default()).await?;
     for triple in statements {
         stage.insert(triple).await?;
     }

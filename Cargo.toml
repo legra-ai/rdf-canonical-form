@@ -19,6 +19,7 @@ iri-rfc3987 = "0.3.22"
 rdf-structural-model = "0.7.38"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
+sha2 = "0.10"
 sort-governor = "0.4.23"
 thiserror = "2"
 

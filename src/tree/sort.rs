@@ -4,10 +4,11 @@ use {
     super::{
         collection::Members,
         encode::{KeyEncoder, KeyTooLong},
-        node::{Node, NodeId, Value},
+        node::{Node, NodeId},
+        value::Value,
     },
     crate::{
-        Budget, OrderingError, OrderingLimits,
+        Budget, DocumentOrder, OrderingError, OrderingLimits,
         key::SortKey,
         vocabulary::{LEADING_PREDICATES, LEADING_TYPES, RDF_TYPE},
     },
@@ -19,15 +20,21 @@ use {
 pub(super) struct Sorter {
     // bounded: by the byte limit of the top-level subject.
     nodes: Vec<Node>,
+    order: DocumentOrder,
     limits: OrderingLimits,
     /// The bytes of sort key that may still be made.
     key_bytes: usize,
 }
 
 impl Sorter {
-    pub(super) fn new(nodes: Vec<Node>, limits: OrderingLimits) -> Result<Self, OrderingError> {
+    pub(super) fn new(
+        nodes: Vec<Node>,
+        order: DocumentOrder,
+        limits: OrderingLimits,
+    ) -> Result<Self, OrderingError> {
         let sorter = Self {
             nodes,
+            order,
             limits,
             key_bytes: limits.key_bytes,
         };
@@ -54,6 +61,10 @@ impl Sorter {
 
     /// Move the leading predicates and types to the front.
     pub(super) fn into_document_order(mut self) -> Vec<Node> {
+        if self.order == DocumentOrder::Form1 {
+            // The properties are in order, and the types are as other values.
+            return self.nodes;
+        }
         let rank = |leading: &[&str], iri: &str| {
             leading
                 .iter()
@@ -87,12 +98,17 @@ impl Sorter {
         collections: &[bool],
     ) -> Result<(), OrderingError> {
         let values = &mut self.nodes[node].properties[property].values;
-        values.sort_by(Value::compare);
+        let order = self.order;
+        values.sort_by(|left, right| left.compare(right, order));
         Value::drop_respelled(values);
         let mut pairs = values.windows(2);
-        if let Some([Value::Iri(iri), _]) = pairs.find(|pair| {
-            matches!(pair, [Value::Iri(_), Value::Literal(_)]) && pair[0].text() == pair[1].text()
-        }) {
+        // Form 1 tells an IRI from a literal.
+        if order == DocumentOrder::RdfToolkit
+            && let Some([Value::Iri(iri), _]) = pairs.find(|pair| {
+                matches!(pair, [Value::Iri(_), Value::Literal(_)])
+                    && pair[0].text() == pair[1].text()
+            })
+        {
             return Err(OrderingError::IndistinctValues {
                 text: iri.as_str().to_owned(),
                 subject: Box::new(self.nodes[node].subject.clone()),
@@ -118,14 +134,13 @@ impl Sorter {
     }
 
     fn encode(&mut self, node: NodeId, collections: &[bool]) -> Result<SortKey, OrderingError> {
-        let key = KeyEncoder::encode(&self.nodes, collections, node, self.key_bytes).map_err(
-            |KeyTooLong| {
+        let key = KeyEncoder::encode(&self.nodes, collections, node, self.order, self.key_bytes)
+            .map_err(|KeyTooLong| {
                 OrderingError::Budget(Budget::KeyBytes {
                     subject: Box::new(self.top()),
                     limit: self.limits.key_bytes,
                 })
-            },
-        )?;
+            })?;
         self.key_bytes -= key.len();
         Ok(key)
     }
@@ -133,7 +148,7 @@ impl Sorter {
     /// Nested nodes are visited recursively, so how deep they nest has a
     /// limit. The cells of a collection are visited in a loop.
     fn check_depth(&self) -> Result<(), OrderingError> {
-        let collections = Members::Resources.collections(&self.nodes);
+        let collections = Members::written(self.order).collections(&self.nodes);
         let mut depth = vec![0_usize; self.nodes.len()];
         for (at, node) in self.nodes.iter().enumerate() {
             let rest = node.rest().filter(|_| collections[at]);

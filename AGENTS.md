@@ -20,9 +20,12 @@ migrations or compatibility paths for hypothetical consumers.
 
 ## This crate
 
-- The order is that of rdf-toolkit 2.0. A change to it changes the documents
-  of everyone who uses the crate; `src/tree/oracle.rs` compares the sort keys
+- A change to an order changes the documents of everyone who uses the crate.
+  `DocumentOrder::RdfToolkit` is that of rdf-toolkit 2.0; `src/tree/oracle.rs` compares the sort keys
   with a port of rdf-toolkit's comparators.
+- The labels of form 1 must not depend on the source: the property tests in
+  `tests/graphs/form1.rs` shuffle and rename. `src/labels/rdfc_tests.rs` runs
+  the W3C tests of RDFC-1.0.
 - All library code is async. Nothing that grows with the graph is held in
   memory outside the sorts; a `// bounded:` comment says why a collection is
   small.

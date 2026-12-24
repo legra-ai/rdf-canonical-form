@@ -9,6 +9,11 @@ permalink: /refused/
 Each of these is a variant of `OrderingError`. No statement is ever left out
 or written twice.
 
+Form 1 has a place for every graph. It refuses only a blank node whose scope is
+`urn:rdf-canonical-form:label`, which marks the labels that it makes itself
+(`ReservedScope`), and a graph that takes more [memory or work](memory.md) than
+its bounds allow. The rest of this page is about the order of rdf-toolkit.
+
 ## A blank node with two uses
 
 A blank node is nested in the one place where it is used. If several
@@ -32,5 +37,5 @@ literal in RDF. One of them is kept.
 
 ## Terms without an order
 
-Triple terms and literals with a base direction have no place in the order.
+Triple terms and literals with a base direction have no place in that order.
 The error is `UnorderedTerm`.

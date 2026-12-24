@@ -1,8 +1,12 @@
 //! [`KeyEncoder`] — the content of a blank node as a sort key.
 
 use {
-    super::node::{Node, NodeId, Property, Value},
-    crate::{key::SortKey, vocabulary::RDF_FIRST},
+    super::{
+        content_key::ContentKey,
+        node::{Node, NodeId, Property},
+        value::Value,
+    },
+    crate::{DocumentOrder, key::SortKey, vocabulary::RDF_FIRST},
     std::collections::HashSet,
 };
 
@@ -32,6 +36,7 @@ pub(super) struct KeyEncoder<'a> {
 pub(super) struct KeyTooLong;
 
 impl<'a> KeyEncoder<'a> {
+    const ORDER: DocumentOrder = DocumentOrder::RdfToolkit;
     const BLANK: u8 = 0x03;
     const COLLECTION: u8 = 0x01;
     // Markers of a blank node.
@@ -52,8 +57,12 @@ impl<'a> KeyEncoder<'a> {
         nodes: &'a [Node],
         collections: &'a [bool],
         node: NodeId,
+        order: DocumentOrder,
         limit: usize,
     ) -> Result<SortKey, KeyTooLong> {
+        if order == DocumentOrder::Form1 {
+            return ContentKey::encode(nodes, node, limit);
+        }
         let mut encoder = Self {
             nodes,
             collections,
@@ -90,7 +99,7 @@ impl<'a> KeyEncoder<'a> {
             self.key.marker(Self::OTHER);
             for property in &node.properties {
                 self.key.marker(Self::PLAIN);
-                self.key.text(property.predicate.as_str());
+                self.key.text(Self::ORDER, property.predicate.as_str());
                 self.set(property)?;
             }
             self.key.marker(Self::END);
@@ -142,13 +151,13 @@ impl<'a> KeyEncoder<'a> {
 
     fn plain_value(key: &mut SortKey, value: &Value) {
         key.marker(Self::PLAIN);
-        key.text(value.text().unwrap_or_default());
+        key.text(Self::ORDER, value.text().unwrap_or_default());
         let (marker, kind) = value.kind();
         key.marker(marker);
-        key.open_text(kind);
+        key.open_text(Self::ORDER, kind);
         if marker == Self::TAGGED {
             // The comparator sees the language as `Optional[en]`.
-            key.open_text("]");
+            key.open_text(Self::ORDER, "]");
         }
         key.end_text();
     }
@@ -198,7 +207,8 @@ impl<'a> Plain<'a> {
             }
             Step::Property(property) => {
                 self.key.marker(KeyEncoder::PLAIN);
-                self.key.text(property.predicate.as_str());
+                self.key
+                    .text(KeyEncoder::ORDER, property.predicate.as_str());
                 self.open.push(Step::End);
                 self.open
                     .extend(property.values.iter().rev().map(Step::Value));
