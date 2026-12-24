@@ -245,7 +245,7 @@ async fn a_collection_has_its_comments_by_member() {
         panic!("a collection");
     };
     let comments = tree.collection_comments(*head).unwrap();
-    let texts = |list: &[Comment]| {
+    let texts = |list: &[&Comment]| {
         let texts = list.iter().map(|it| it.text().to_owned());
         texts.collect::<Vec<_>>()
     };
@@ -255,7 +255,7 @@ async fn a_collection_has_its_comments_by_member() {
     assert_eq!(texts(member(1).above()), ["above y", "above y too"]);
     assert_eq!(texts(comments.end()), ["end"]);
     let head = tree.comments(*head).unwrap();
-    assert_eq!(texts(head.above()), ["above the collection"]);
+    assert_eq!(head.above()[0].text(), "above the collection");
 }
 
 /// More comments than the memory of the sorts holds.

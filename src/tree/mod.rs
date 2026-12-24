@@ -14,7 +14,7 @@ mod value;
 pub use {
     collection::CollectionLoss,
     comments::{NodeComments, PropertyComments, ValueComments},
-    member_comments::CollectionComments,
+    member_comments::{CollectionComments, MemberComments},
     node::{NodeId, Property},
     subject::SubjectTree,
     value::Value,

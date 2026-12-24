@@ -25,7 +25,7 @@ pub use {
     order::DocumentOrder,
     stage::OrderingStage,
     tree::{
-        CollectionComments, CollectionLoss, NodeComments, NodeId, Property, PropertyComments,
-        SubjectTree, Value, ValueComments,
+        CollectionComments, CollectionLoss, MemberComments, NodeComments, NodeId, Property,
+        PropertyComments, SubjectTree, Value, ValueComments,
     },
 };

@@ -81,8 +81,8 @@ impl PropertyComments {
 #[derive(Debug, Default)]
 pub struct ValueComments {
     // bounded: both by the byte limit of the top-level subject.
-    pub(super) above: Vec<Comment>,
-    pub(super) line: Vec<Comment>,
+    above: Vec<Comment>,
+    line: Vec<Comment>,
 }
 
 impl ValueComments {
