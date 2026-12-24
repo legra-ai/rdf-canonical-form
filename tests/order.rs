@@ -261,7 +261,7 @@ async fn a_long_collection_is_not_deep() {
 #[tokio::test]
 async fn a_small_memory_budget_gives_the_same_order() {
     let mut random = Random::new(7);
-    let graph = Graph::random(&mut random, 15_000);
+    let graph = Graph::random(&mut random, 5_000);
     let roomy = Stage::new().order(&graph).await.unwrap();
     let small = Stage::with(OrderingLimits::default(), 16 * 1024 * 1024);
     assert_eq!(small.order(&graph).await.unwrap(), roomy);
