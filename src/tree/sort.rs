@@ -1,0 +1,158 @@
+//! Puts the properties and values of every node in order.
+
+use {
+    super::{
+        collection::Members,
+        encode::{KeyEncoder, KeyTooLong},
+        node::{Node, NodeId, Value},
+    },
+    crate::{
+        Budget, OrderingError, OrderingLimits,
+        key::SortKey,
+        vocabulary::{LEADING_PREDICATES, LEADING_TYPES, RDF_TYPE},
+    },
+    rdf_structural_model::Subject,
+};
+
+/// Sorts the nodes of one tree, whose properties are in the order of their
+/// IRIs.
+pub(super) struct Sorter {
+    // bounded: by the byte limit of the top-level subject.
+    nodes: Vec<Node>,
+    limits: OrderingLimits,
+    /// The bytes of sort key that may still be made.
+    key_bytes: usize,
+}
+
+impl Sorter {
+    pub(super) fn new(nodes: Vec<Node>, limits: OrderingLimits) -> Result<Self, OrderingError> {
+        let sorter = Self {
+            nodes,
+            limits,
+            key_bytes: limits.key_bytes,
+        };
+        sorter.check_depth()?;
+        Ok(sorter)
+    }
+
+    /// Sort the values of every node. Returns which nodes are collections.
+    pub(super) fn sort_values(&mut self, members: Members) -> Result<Vec<bool>, OrderingError> {
+        let collections = members.collections(&self.nodes);
+        // Nested nodes come later, so their values are in order already.
+        for node in (0..self.nodes.len()).rev() {
+            for property in 0..self.nodes[node].properties.len() {
+                self.sort_property(node, property, &collections)?;
+            }
+        }
+        Ok(collections)
+    }
+
+    /// The key of the top-level subject.
+    pub(super) fn key(&mut self, collections: &[bool]) -> Result<SortKey, OrderingError> {
+        self.encode(NodeId(0), collections)
+    }
+
+    /// Move the leading predicates and types to the front.
+    pub(super) fn into_document_order(mut self) -> Vec<Node> {
+        let rank = |leading: &[&str], iri: &str| {
+            leading
+                .iter()
+                .position(|it| *it == iri)
+                .unwrap_or(leading.len())
+        };
+        for node in &mut self.nodes {
+            for property in &mut node.properties {
+                if property.predicate.as_str() == RDF_TYPE {
+                    property.values.sort_by_key(|value| match value {
+                        Value::Iri(iri) => rank(&LEADING_TYPES, iri.as_str()),
+                        _ => LEADING_TYPES.len(),
+                    });
+                }
+            }
+            node.properties
+                .sort_by_key(|property| rank(&LEADING_PREDICATES, property.predicate.as_str()));
+        }
+        self.nodes
+    }
+
+    #[cfg(test)]
+    pub(super) fn into_nodes(self) -> Vec<Node> {
+        self.nodes
+    }
+
+    fn sort_property(
+        &mut self,
+        node: usize,
+        property: usize,
+        collections: &[bool],
+    ) -> Result<(), OrderingError> {
+        let values = &mut self.nodes[node].properties[property].values;
+        values.sort_by(Value::compare);
+        Value::drop_respelled(values);
+        let mut pairs = values.windows(2);
+        if let Some([Value::Iri(iri), _]) = pairs.find(|pair| {
+            matches!(pair, [Value::Iri(_), Value::Literal(_)]) && pair[0].text() == pair[1].text()
+        }) {
+            return Err(OrderingError::IndistinctValues {
+                text: iri.as_str().to_owned(),
+                subject: Box::new(self.nodes[node].subject.clone()),
+                property: Box::new(self.nodes[node].properties[property].predicate.clone()),
+            });
+        }
+        let first = values.partition_point(|value| value.node().is_none());
+        // bounded: blank nodes of one tree, with keys within `key_bytes`.
+        let nested: Vec<_> = values[first..].iter().filter_map(Value::node).collect();
+        if nested.len() < 2 {
+            return Ok(());
+        }
+        let mut keyed = nested
+            .into_iter()
+            .map(|node| Ok((self.encode(node, collections)?, node)))
+            .collect::<Result<Vec<_>, OrderingError>>()?;
+        keyed.sort_by(|(left, _), (right, _)| left.cmp(right));
+        let values = &mut self.nodes[node].properties[property].values;
+        for (value, (_, node)) in values[first..].iter_mut().zip(keyed) {
+            *value = Value::Node(node);
+        }
+        Ok(())
+    }
+
+    fn encode(&mut self, node: NodeId, collections: &[bool]) -> Result<SortKey, OrderingError> {
+        let key = KeyEncoder::encode(&self.nodes, collections, node, self.key_bytes).map_err(
+            |KeyTooLong| {
+                OrderingError::Budget(Budget::KeyBytes {
+                    subject: Box::new(self.top()),
+                    limit: self.limits.key_bytes,
+                })
+            },
+        )?;
+        self.key_bytes -= key.len();
+        Ok(key)
+    }
+
+    /// Nested nodes are visited recursively, so how deep they nest has a
+    /// limit. The cells of a collection are visited in a loop.
+    fn check_depth(&self) -> Result<(), OrderingError> {
+        let collections = Members::Resources.collections(&self.nodes);
+        let mut depth = vec![0_usize; self.nodes.len()];
+        for (at, node) in self.nodes.iter().enumerate() {
+            let rest = node.rest().filter(|_| collections[at]);
+            let nested = node.properties.iter().flat_map(|it| &it.values);
+            for child in nested.filter_map(Value::node) {
+                let step = usize::from(rest != Some(child));
+                depth[child.0] = depth[at] + step;
+                if depth[child.0] > self.limits.depth {
+                    return Err(OrderingError::Budget(Budget::Depth {
+                        subject: Box::new(self.top()),
+                        limit: self.limits.depth,
+                    }));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn top(&self) -> Subject {
+        self.nodes[0].subject.clone()
+    }
+}
