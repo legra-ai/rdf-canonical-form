@@ -1,8 +1,11 @@
 //! Builds a tree from the statements of one top-level subject.
 
 use {
-    super::node::{Node, NodeId, Property, Value},
-    crate::text::Utf16Order,
+    super::{
+        node::{Node, NodeId, Property},
+        value::Value,
+    },
+    crate::{DocumentOrder, labels::LabelScope},
     iri_rfc3987::Iri,
     rdf_structural_model::{BlankNodeId, Subject, Term, Triple},
     std::collections::BTreeMap,
@@ -15,10 +18,11 @@ pub(super) struct Builder {
     statements: BTreeMap<BlankNodeId<String>, Vec<(Iri<String>, Term)>>,
     // bounded: one per blank node of the statements.
     nodes: Vec<Node>,
+    order: DocumentOrder,
 }
 
 impl Builder {
-    pub(super) fn build(top: Subject, triples: Vec<Triple>) -> Vec<Node> {
+    pub(super) fn build(top: Subject, triples: Vec<Triple>, order: DocumentOrder) -> Vec<Node> {
         let mut own = Vec::new();
         let mut statements = BTreeMap::<_, Vec<_>>::new();
         for triple in triples {
@@ -36,6 +40,7 @@ impl Builder {
         let mut builder = Self {
             statements,
             nodes: Vec::new(),
+            order,
         };
         builder.nodes.push(Node {
             subject: top,
@@ -60,13 +65,16 @@ impl Builder {
     /// Group the statements of a node by property, in the order of the IRIs,
     /// and add a node for every blank node among the objects.
     fn fill(&mut self, at: usize, mut statements: Vec<(Iri<String>, Term)>) {
-        statements
-            .sort_by(|(left, _), (right, _)| Utf16Order::compare(left.as_str(), right.as_str()));
+        let order = self.order;
+        statements.sort_by(|(left, _), (right, _)| {
+            order.compare_predicates(left.as_str(), right.as_str())
+        });
         let mut properties = Vec::<Property>::new();
         for (predicate, object) in statements {
             let value = match object {
                 Term::Iri(iri) => Value::Iri(iri),
                 Term::Literal(literal) => Value::Literal(literal),
+                Term::BlankNode(node) if LabelScope::has(&node) => Value::Label(node),
                 Term::BlankNode(node) => {
                     let id = NodeId(self.nodes.len());
                     let subject = Subject::BlankNode(node);
@@ -76,9 +84,7 @@ impl Builder {
                     });
                     Value::Node(id)
                 }
-                Term::Triple(_) => {
-                    unreachable!("the ordering stage refuses triple terms")
-                }
+                Term::Triple(triple) => Value::Triple(triple),
                 Term::Extension(never) => match never {},
             };
             match properties.last_mut() {

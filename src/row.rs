@@ -11,7 +11,7 @@ use {
 
 /// Identifies a statement among all others, spelling included.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) struct StatementDigest([u8; 32]);
+pub(crate) struct StatementDigest(#[serde(with = "serde_bytes")] [u8; 32]);
 
 impl StatementDigest {
     pub(crate) fn of(triple: &Triple) -> Self {
@@ -32,6 +32,10 @@ impl StatementDigest {
             Term::Extension(never) => match *never {},
         }
         Self(*hasher.0.finalize().as_bytes())
+    }
+
+    pub(crate) const fn into_bytes(self) -> [u8; 32] {
+        self.0
     }
 }
 
@@ -57,6 +61,9 @@ impl Preimage {
         if let Some(language) = literal.language() {
             self.part(4, language.as_str());
         }
+        if let LiteralFacets::Directional { direction, .. } = literal.metadata().facets() {
+            self.part(5, direction.as_str());
+        }
     }
 }
 
@@ -81,10 +88,18 @@ impl StatementKey {
     }
 }
 
-/// A statement whose object is a blank node, ordered by that node.
+/// A mention of a blank node other than as a subject, ordered by that node.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct ReferenceRow {
     pub(crate) node: BlankNodeId<String>,
+    /// `None` when the node is in a triple term, where it cannot be nested.
+    /// This row comes first.
+    pub(crate) referrer: Option<Referrer>,
+}
+
+/// A statement whose object is a blank node.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Referrer {
     pub(crate) subject: Subject,
     pub(crate) property: Iri<String>,
 }
@@ -93,6 +108,8 @@ pub(crate) struct ReferenceRow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AncestorRow {
     pub(crate) node: BlankNodeId<String>,
+    /// The subject of the one statement that refers to the node.
+    pub(crate) parent: Subject,
     pub(crate) ancestor: Subject,
     /// Whether nothing refers to the ancestor, or it is an IRI.
     pub(crate) is_top: bool,
@@ -163,6 +180,17 @@ impl Retained for BlankNodeId<String> {
     }
 }
 
+impl Retained for ReferenceRow {
+    fn retained_bytes(&self) -> usize {
+        let referrer = self.referrer.as_ref();
+        size_of::<Self>()
+            + self.node.retained_bytes()
+            + referrer.map_or(0, |it| {
+                it.subject.retained_bytes() + it.property.as_str().len()
+            })
+    }
+}
+
 impl Retained for Subject {
     fn retained_bytes(&self) -> usize {
         size_of::<Self>()
@@ -198,5 +226,11 @@ impl Retained for Triple {
 impl Retained for PlacedRow {
     fn retained_bytes(&self) -> usize {
         self.triple.retained_bytes() + self.top.as_ref().map_or(0, Retained::retained_bytes)
+    }
+}
+
+impl Retained for AncestorRow {
+    fn retained_bytes(&self) -> usize {
+        self.node.retained_bytes() + self.parent.retained_bytes() + self.ancestor.retained_bytes()
     }
 }

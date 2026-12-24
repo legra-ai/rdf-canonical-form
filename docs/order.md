@@ -6,6 +6,60 @@ permalink: /order/
 
 # The order
 
+A document has form 1 or the order of rdf-toolkit. `OrderingStage::open` takes
+the choice as a `DocumentOrder`.
+
+# Form 1
+
+Every RDF 1.2 graph has one order. Text compares by Unicode code point.
+
+**Subjects.** The IRIs that the graph declares as `owl:Ontology`, then the
+other IRIs, then the blank nodes that are not nested, ordered by their
+content.
+
+**Properties.** These eight come first, in this order: `rdf:type`,
+`rdfs:subClassOf`, `rdfs:subPropertyOf`, `owl:sameAs`, `rdfs:label`,
+`rdfs:comment`, `owl:onProperty` and `owl:onClass`. The others follow by IRI.
+
+**Values.**
+
+1. IRIs.
+2. Literals: by text, language, datatype and base direction. One without a
+   language comes before one with it.
+3. Triple terms: by subject, property and object.
+4. Blank nodes with a label, by that label.
+5. Nested blank nodes, by content: property by property, in the order above.
+
+**Lists.** A list is a chain of blank nodes in which each has one `rdf:first`,
+one `rdf:rest` and nothing else, and is used once. Any other cell is an
+ordinary blank node, so nothing is lost.
+
+**Letter case of languages.** Two literals whose language tags differ in letter
+case alone are the same literal in RDF. The first in order is kept.
+
+## Blank nodes in form 1
+
+A blank node that one statement refers to is nested there. A blank node that no
+statement refers to is a top-level subject without a label. These get a label:
+
+- a blank node that several statements refer to;
+- a blank node in a triple term;
+- every blank node on a cycle, when each of them is used once. Otherwise the
+  labels above have broken the cycle already.
+
+A label is a `c` and 16 hexadecimal digits, the start of a BLAKE3 hash of what
+the node says: its statements, with those of the blank nodes that it refers to.
+What refers to the node makes no difference, so a change elsewhere in the
+document does not change the label.
+
+Several blank nodes can say the same. The second one then has `-2` after its
+label, and so on. Which one is second follows from
+[RDFC-1.0](https://www.w3.org/TR/rdf-canon/) applied to the blank nodes that
+are connected with it, so it depends on the graph alone. This crate extends
+RDFC-1.0 to blank nodes in triple terms.
+
+# The order of rdf-toolkit
+
 The order is that of the EDM Council's
 [rdf-toolkit](https://github.com/edmcouncil/rdf-toolkit) 2.0 with the option
 `--inline-blank-nodes`.

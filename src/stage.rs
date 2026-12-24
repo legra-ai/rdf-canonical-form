@@ -2,26 +2,25 @@
 
 use {
     crate::{
-        Budget, OrderedGraph, OrderingError, OrderingLimits, UnorderedTerm,
-        key::SortKey,
+        DocumentOrder, OrderedGraph, OrderingError, OrderingLimits, UnorderedTerm,
+        headers::Headers,
+        labels::{LabelScope, Mentions, Relabelling},
         references::Referrers,
         row::{
-            AncestorRow, PlacedKey, PlacedRow, ReferenceRow, Retained, StatementDigest,
-            StatementKey, Tier,
+            AncestorRow, PlacedKey, PlacedRow, ReferenceRow, Referrer, Retained, StatementDigest,
+            StatementKey,
         },
         session::{Sorted, Sorting},
-        vocabulary::{OWL_ONTOLOGY, RDF_TYPE},
     },
-    iri_rfc3987::Iri,
-    rdf_structural_model::{LiteralFacets, Subject, Term, Triple},
+    rdf_structural_model::{BlankNodeId, Subject, Term, Triple},
     sort_governor::SorterHandle,
-    std::collections::BTreeMap,
 };
 
 /// Takes the statements of one graph in any order, repeated ones included,
 /// and returns them as an [`OrderedGraph`].
 pub struct OrderingStage {
     sorter: SorterHandle,
+    order: DocumentOrder,
     limits: OrderingLimits,
     statements: Sorting<StatementKey, Triple>,
     references: Sorting<ReferenceRow, ReferenceRow>,
@@ -35,12 +34,17 @@ impl OrderingStage {
     /// # Errors
     ///
     /// [`OrderingError::Sort`] when the sorter has stopped.
-    pub async fn open(sorter: SorterHandle, limits: OrderingLimits) -> Result<Self, OrderingError> {
+    pub async fn open(
+        sorter: SorterHandle,
+        order: DocumentOrder,
+        limits: OrderingLimits,
+    ) -> Result<Self, OrderingError> {
         Ok(Self {
             statements: Sorting::open(&sorter, "statements", true).await?,
             references: Sorting::open(&sorter, "references", true).await?,
-            headers: Headers::new(limits.subject_bytes),
+            headers: Headers::new(order, limits.subject_bytes),
             sorter,
+            order,
             limits,
         })
     }
@@ -50,31 +54,35 @@ impl OrderingStage {
     ///
     /// # Errors
     ///
-    /// [`OrderingError::UnorderedTerm`] for a triple term or a literal with a
-    /// base direction, and the errors of the sorts. The stage cannot go on
+    /// In the order of rdf-toolkit, [`OrderingError::UnorderedTerm`] for a
+    /// triple term or a literal with a base direction. In form 1,
+    /// [`OrderingError::ReservedScope`] for a blank node whose scope this
+    /// crate uses itself. And the errors of the sorts. The stage cannot go on
     /// after an error.
     pub async fn insert(&mut self, triple: Triple) -> Result<(), OrderingError> {
+        match self.order {
+            DocumentOrder::RdfToolkit => {
+                if let Some(term) = UnorderedTerm::of(triple.object()) {
+                    return Err(Self::unordered(triple, term));
+                }
+            }
+            DocumentOrder::Form1 => Self::check_scopes(&triple)?,
+        }
         match triple.object() {
-            Term::Triple(_) => {
-                return Err(Self::unordered(triple, UnorderedTerm::TripleTerm));
-            }
-            Term::Literal(literal)
-                if matches!(
-                    literal.metadata().facets(),
-                    LiteralFacets::Directional { .. }
-                ) =>
-            {
-                let term = UnorderedTerm::DirectionalLiteral;
-                return Err(Self::unordered(triple, term));
-            }
             Term::BlankNode(node) => {
-                let row = ReferenceRow {
-                    node: node.clone(),
+                let referrer = Some(Referrer {
                     subject: triple.subject().clone(),
                     property: triple.predicate().clone(),
-                };
-                let bytes = 2 * triple.retained_bytes();
-                self.references.push(row.clone(), row, bytes).await?;
+                });
+                self.reference(node.clone(), referrer).await?;
+            }
+            Term::Triple(nested) => {
+                // bounded: by the terms of one statement.
+                let mut nodes = Vec::new();
+                nested.each_node(&mut |node| nodes.push(node.clone()));
+                for node in nodes {
+                    self.reference(node, None).await?;
+                }
             }
             Term::Iri(kind) => self.headers.observe(&triple, kind)?,
             Term::Literal(_) => {}
@@ -86,24 +94,59 @@ impl OrderingStage {
         self.statements.push(key, triple, bytes).await
     }
 
+    async fn reference(
+        &mut self,
+        node: BlankNodeId<String>,
+        referrer: Option<Referrer>,
+    ) -> Result<(), OrderingError> {
+        let row = ReferenceRow { node, referrer };
+        let bytes = 2 * row.retained_bytes();
+        self.references.push(row.clone(), row, bytes).await
+    }
+
+    fn check_scopes(triple: &Triple) -> Result<(), OrderingError> {
+        let mut reserved = None;
+        triple.each_node(&mut |node| {
+            if LabelScope::has(node) {
+                reserved = Some(node);
+            }
+        });
+        match reserved {
+            Some(node) => Err(OrderingError::ReservedScope {
+                node: Box::new(node.clone()),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Find the order of all statements.
     ///
     /// # Errors
     ///
-    /// [`OrderingError::SharedBlankNode`] and
+    /// In the order of rdf-toolkit, [`OrderingError::SharedBlankNode`] and
     /// [`OrderingError::BlankNodeCycle`] when a blank node cannot be written
-    /// inline, and the errors of the sorts.
+    /// inline. In form 1, [`OrderingError::Budget`] when the labels of the
+    /// blank nodes take too much memory or work. And the errors of the sorts.
     pub async fn finish(self) -> Result<OrderedGraph, OrderingError> {
-        let referrers = Referrers::resolve(&self.sorter, self.references.finish().await?).await?;
+        let references = self.references.finish().await?;
+        let referrers = Referrers::resolve(&self.sorter, self.order, references).await?;
         let mut statements = self.statements.finish().await?;
-        let tops = match referrers {
-            Referrers::Resolved(tops) => *tops,
+        let found = match referrers {
+            Referrers::Resolved(found) => *found,
             Referrers::Cycle(node) => {
                 return Err(Referrers::cycle(node, statements).await?);
             }
         };
+        let mut tops = found.tops;
+        if let Some(labelled) = found.labelled {
+            let relabelled =
+                Relabelling::apply(&self.sorter, self.limits, statements, tops, labelled).await?;
+            statements = relabelled.statements;
+            tops = relabelled.tops;
+        }
         let placed = Self::place(&self.sorter, &self.headers, &mut statements, tops).await?;
-        OrderedGraph::open(self.sorter, self.limits, self.headers.into_first(), placed).await
+        let ontology = self.headers.into_first();
+        OrderedGraph::open(self.sorter, self.order, self.limits, ontology, placed).await
     }
 
     /// Sort every statement under the top-level subject it belongs to.
@@ -146,68 +189,5 @@ impl OrderingStage {
             property: Box::new(property),
             term,
         }
-    }
-}
-
-/// The IRIs that the graph declares as ontologies.
-struct Headers {
-    // bounded: the retained bytes are capped by `limit`.
-    iris: BTreeMap<SortKey, Iri<String>>,
-    bytes: usize,
-    limit: usize,
-}
-
-impl Headers {
-    const fn new(limit: usize) -> Self {
-        Self {
-            iris: BTreeMap::new(),
-            bytes: 0,
-            limit,
-        }
-    }
-
-    fn observe(&mut self, triple: &Triple, object: &Iri<String>) -> Result<(), OrderingError> {
-        let Subject::Iri(iri) = triple.subject() else {
-            return Ok(());
-        };
-        if triple.predicate().as_str() != RDF_TYPE || object.as_str() != OWL_ONTOLOGY {
-            return Ok(());
-        }
-        let key = SortKey::of(iri.as_str());
-        if self.iris.contains_key(&key) {
-            return Ok(());
-        }
-        let bytes = key.retained_bytes() + size_of::<Iri<String>>() + iri.as_str().len();
-        if bytes > self.limit - self.bytes {
-            let limit = self.limit;
-            return Err(OrderingError::Budget(Budget::HeaderBytes { limit }));
-        }
-        self.bytes += bytes;
-        self.iris.insert(key, iri.clone());
-        Ok(())
-    }
-
-    fn place(&self, top: &Subject) -> (Tier, SortKey) {
-        match top {
-            Subject::Iri(iri) => {
-                let key = SortKey::of(iri.as_str());
-                let tier = if self.iris.contains_key(&key) {
-                    Tier::Ontology
-                } else {
-                    Tier::Iri
-                };
-                (tier, key)
-            }
-            Subject::BlankNode(node) => {
-                let mut key = SortKey::of(node.scope().as_str());
-                key.text(node.label());
-                (Tier::BlankNode, key)
-            }
-            Subject::Extension(never) => match *never {},
-        }
-    }
-
-    fn into_first(mut self) -> Option<Iri<String>> {
-        self.iris.pop_first().map(|(_, iri)| iri)
     }
 }

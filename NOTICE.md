@@ -28,3 +28,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## RDF Dataset Canonicalization tests
+
+`tests/rdf-canon` has test files of the W3C's
+[rdf-canon](https://github.com/w3c/rdf-canon), copyright © World Wide Web
+Consortium, under the W3C Test Suite License and the W3C 3-clause BSD License.

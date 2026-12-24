@@ -7,7 +7,7 @@ use {
         node::{Node, NodeId, Property},
         sort::Sorter,
     },
-    crate::{OrderingError, OrderingLimits, key::SortKey},
+    crate::{DocumentOrder, OrderingError, OrderingLimits, key::SortKey, labels::LabelScope},
     rdf_structural_model::{Subject, Triple},
 };
 
@@ -24,10 +24,11 @@ impl SubjectTree {
     pub(crate) fn new(
         top: Subject,
         triples: Vec<Triple>,
+        order: DocumentOrder,
         limits: OrderingLimits,
     ) -> Result<Self, OrderingError> {
-        let mut sorter = Sorter::new(Builder::build(top, triples), limits)?;
-        let collections = sorter.sort_values(Members::Resources)?;
+        let mut sorter = Sorter::new(Builder::build(top, triples, order), order, limits)?;
+        let collections = sorter.sort_values(Members::written(order))?;
         Ok(Self {
             nodes: sorter.into_document_order(),
             collections,
@@ -38,11 +39,12 @@ impl SubjectTree {
     pub(crate) fn content_key(
         top: &Subject,
         triples: Vec<Triple>,
+        order: DocumentOrder,
         limits: OrderingLimits,
     ) -> Result<SortKey, OrderingError> {
-        let nodes = Builder::build(top.clone(), triples);
-        let mut sorter = Sorter::new(nodes, limits)?;
-        let collections = sorter.sort_values(Members::Any)?;
+        let nodes = Builder::build(top.clone(), triples, order);
+        let mut sorter = Sorter::new(nodes, order, limits)?;
+        let collections = sorter.sort_values(Members::compared(order))?;
         sorter.key(&collections)
     }
 
@@ -56,6 +58,17 @@ impl SubjectTree {
     #[must_use]
     pub fn subject(&self, node: NodeId) -> &Subject {
         &self.nodes[node.0].subject
+    }
+
+    /// The label of a node that is a blank node and that a statement refers to
+    /// with [`Value::Label`](crate::Value::Label). Only a top-level subject
+    /// can have one.
+    #[must_use]
+    pub fn label(&self, node: NodeId) -> Option<&str> {
+        match self.subject(node) {
+            Subject::BlankNode(node) if LabelScope::has(node) => Some(node.label()),
+            _ => None,
+        }
     }
 
     /// The properties of a node in document order. A blank node can have

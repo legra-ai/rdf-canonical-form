@@ -1,0 +1,20 @@
+//! [`LabelScope`] — marks the blank nodes whose label belongs in the document.
+
+use {iri_rfc3987::Iri, rdf_structural_model::BlankNodeId};
+
+/// The scope of the blank nodes that have a label made by this crate. All
+/// others are written without a label.
+pub(crate) struct LabelScope;
+
+impl LabelScope {
+    const IRI: &'static str = "urn:rdf-canonical-form:label";
+
+    pub(crate) fn has(node: &BlankNodeId<String>) -> bool {
+        node.scope().as_str() == Self::IRI
+    }
+
+    pub(super) fn node(label: String) -> BlankNodeId<String> {
+        let scope = Iri::parse(Self::IRI).expect("a constant IRI").into();
+        BlankNodeId::try_new(scope, label).expect("labels are letters and digits")
+    }
+}

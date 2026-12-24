@@ -2,7 +2,7 @@
 
 use {
     iri_rfc3987::Iri,
-    rdf_structural_model::{BlankNodeId, Subject},
+    rdf_structural_model::{BlankNodeId, LiteralFacets, Subject, Term},
     sort_governor::SorterError,
     std::fmt,
 };
@@ -64,6 +64,12 @@ pub enum OrderingError {
         property: Box<Iri<String>>,
         /// What the object is.
         term: UnorderedTerm,
+    },
+    /// A blank node of the input has the scope that is reserved for labels.
+    #[error("blank node _:{} has the scope of the labels that this crate makes", .node.label())]
+    ReservedScope {
+        /// The blank node.
+        node: Box<BlankNodeId<String>>,
     },
     /// A bound on memory or work was reached.
     #[error("{0}")]
@@ -127,15 +133,58 @@ pub enum Budget {
         /// The limit.
         limit: usize,
     },
+    /// See
+    /// [`OrderingLimits::with_component_bytes`](crate::OrderingLimits::with_component_bytes).
+    #[error(
+        "the statements about the blank nodes connected to _:{} take more \
+         than {limit} bytes",
+        .node.label()
+    )]
+    ComponentBytes {
+        /// One of the blank nodes.
+        node: Box<BlankNodeId<String>>,
+        /// The limit in bytes.
+        limit: usize,
+    },
+    /// See
+    /// [`OrderingLimits::with_label_work`](crate::OrderingLimits::with_label_work).
+    #[error(
+        "finding a label for the blank nodes connected to _:{} takes more \
+         work than hashing {limit} bytes",
+        .node.label()
+    )]
+    LabelWork {
+        /// One of the blank nodes.
+        node: Box<BlankNodeId<String>>,
+        /// The limit in bytes.
+        limit: usize,
+    },
 }
 
-/// A kind of RDF 1.2 term without a place in the order.
+/// A kind of RDF 1.2 term without a place in the order of rdf-toolkit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnorderedTerm {
     /// A triple term.
     TripleTerm,
     /// A literal with a base direction.
     DirectionalLiteral,
+}
+
+impl UnorderedTerm {
+    pub(crate) fn of(term: &Term) -> Option<Self> {
+        match term {
+            Term::Triple(_) => Some(Self::TripleTerm),
+            Term::Literal(literal)
+                if matches!(
+                    literal.metadata().facets(),
+                    LiteralFacets::Directional { .. }
+                ) =>
+            {
+                Some(Self::DirectionalLiteral)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for UnorderedTerm {

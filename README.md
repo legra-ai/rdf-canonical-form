@@ -6,10 +6,12 @@ implementation of the W3C's
 [RDF Dataset Canonicalization (RDFC-1.0)](https://www.w3.org/TR/rdf-canon/).
 RDFC-1.0 gives every blank node a label that identifies it, so that a dataset
 can be hashed, signed or compared; its result is a sorted list of N-Quads.
-This crate gives no labels and no hash. It decides where each statement goes
-in a document that people read and keep under version control, with blank nodes
-nested where they are used, so that a small change to a graph is a small
-change to its document.
+This crate decides where each statement goes in a document that people read
+and keep under version control, with blank nodes nested where they are used, so
+that a small change to a graph is a small change to its document. A blank node
+gets a label only if it cannot be nested, and that label comes from what the
+node itself says. The algorithm of RDFC-1.0 decides between nodes that say the
+same.
 
 [![crates.io](https://img.shields.io/crates/v/rdf-canonical-form.svg)](https://crates.io/crates/rdf-canonical-form)
 [![Documentation](https://docs.rs/rdf-canonical-form/badge.svg)](https://docs.rs/rdf-canonical-form)
@@ -26,12 +28,18 @@ on its blank node labels. Graphs larger than memory are sorted on disk.
 
 ## The order
 
-There is one order for now: that of the EDM Council's
-[rdf-toolkit](https://github.com/edmcouncil/rdf-toolkit) 2.0, which has kept
-the Financial Industry Business Ontology (FIBO) in one layout for years. This
-crate reimplements its comparators, with thanks to its authors.
+`DocumentOrder` has two:
+
+- `Form1` has a place for every RDF 1.2 graph: shared blank nodes, cycles,
+  triple terms and literals with a base direction included. Text sorts by code
+  point.
+- `RdfToolkit` is the order of the EDM Council's
+  [rdf-toolkit](https://github.com/edmcouncil/rdf-toolkit) 2.0, which has kept
+  the Financial Industry Business Ontology (FIBO) in one layout for years.
+  This crate reimplements its comparators, with thanks to its authors.
+
 [The order](https://legra-ai.github.io/rdf-canonical-form/order/) has all
-rules, and the one place where the two differ.
+rules.
 
 ## Guides
 

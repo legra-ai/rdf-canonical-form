@@ -2,13 +2,17 @@
 
 use {
     super::{
-        node::{Node, NodeId, Value},
+        node::{Node, NodeId},
         subject::SubjectTree,
+        value::Value,
     },
-    crate::vocabulary::{RDF_FIRST, RDF_NIL, RDF_REST, RDF_TYPE},
+    crate::{
+        DocumentOrder,
+        vocabulary::{RDF_FIRST, RDF_NIL, RDF_REST, RDF_TYPE},
+    },
 };
 
-/// Which members a collection may have.
+/// What counts as a collection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Members {
     /// Any term. Top-level blank nodes compare with this.
@@ -17,9 +21,28 @@ pub(super) enum Members {
     /// no place for a literal. Everything nested is ordered and written with
     /// this.
     Resources,
+    /// Any term, but every cell has one member and nothing else. Form 1
+    /// writes all other cells as the blank nodes that they are.
+    Exact,
 }
 
 impl Members {
+    /// What is written as a collection.
+    pub(super) const fn written(order: DocumentOrder) -> Self {
+        match order {
+            DocumentOrder::RdfToolkit => Self::Resources,
+            DocumentOrder::Form1 => Self::Exact,
+        }
+    }
+
+    /// What is compared as a collection when it is a top-level subject.
+    pub(super) const fn compared(order: DocumentOrder) -> Self {
+        match order {
+            DocumentOrder::RdfToolkit => Self::Any,
+            DocumentOrder::Form1 => Self::Exact,
+        }
+    }
+
     /// For each node, whether it is a collection.
     pub(super) fn collections(self, nodes: &[Node]) -> Vec<bool> {
         let mut found = vec![false; nodes.len()];
@@ -37,9 +60,14 @@ impl Members {
             .properties
             .iter()
             .all(|property| matches!(property.predicate.as_str(), RDF_FIRST | RDF_REST | RDF_TYPE));
-        let accepted = |value: &Value| self == Self::Any || !matches!(value, Value::Literal(_));
+        let members = node.values(RDF_FIRST);
+        let is_accepted = match self {
+            Self::Any => true,
+            Self::Resources => !members.iter().any(|it| matches!(it, Value::Literal(_))),
+            Self::Exact => members.len() == 1 && node.values(RDF_TYPE).is_empty(),
+        };
         known
-            && node.values(RDF_FIRST).iter().all(accepted)
+            && is_accepted
             && match node.values(RDF_REST) {
                 [Value::Node(rest)] => found[rest.0],
                 [rest] => rest.is_iri(RDF_NIL),
@@ -78,11 +106,14 @@ pub enum CollectionLoss {
 
 impl SubjectTree {
     /// The members of the collection that starts at `node`, or `None` when
-    /// `node` is not a collection of IRIs and blank nodes.
+    /// `node` is not a collection. In the order of rdf-toolkit a collection
+    /// with a literal does not count as one, because
+    /// `rdf:parseType="Collection"` has no place for it.
     ///
     /// # Errors
     ///
-    /// [`CollectionLoss`] when the members are not all that the cells say.
+    /// [`CollectionLoss`] when the members are not all that the cells say. In
+    /// form 1 they always are.
     #[must_use]
     pub fn collection(&self, node: NodeId) -> Option<Result<Vec<&Value>, CollectionLoss>> {
         self.collections[node.0].then(|| self.members(node))

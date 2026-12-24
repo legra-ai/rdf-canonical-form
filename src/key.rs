@@ -1,18 +1,21 @@
 //! [`SortKey`] — bytes whose order is the order of the text they encode.
 
-use serde::{Deserialize, Serialize};
+use {
+    crate::DocumentOrder,
+    serde::{Deserialize, Serialize},
+};
 
 /// A sequence of texts and markers that compares, byte by byte, as the
-/// sequence itself: element by element, text by UTF-16 code unit, and a text
-/// before every longer one that begins with it.
+/// sequence itself: element by element, text as the document order has it, and
+/// a text before every longer one that begins with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct SortKey(#[serde(with = "serde_bytes")] Vec<u8>);
 
 impl SortKey {
     /// The key of one text.
-    pub(crate) fn of(text: &str) -> Self {
+    pub(crate) fn of(order: DocumentOrder, text: &str) -> Self {
         let mut key = Self::default();
-        key.text(text);
+        key.text(order, text);
         key
     }
 
@@ -21,23 +24,28 @@ impl SortKey {
     }
 
     /// Append `text` and its end.
-    pub(crate) fn text(&mut self, text: &str) {
-        self.open_text(text);
+    pub(crate) fn text(&mut self, order: DocumentOrder, text: &str) {
+        self.open_text(order, text);
         self.end_text();
     }
 
     /// Append `text` without its end, so that more of it can follow.
-    pub(crate) fn open_text(&mut self, text: &str) {
+    pub(crate) fn open_text(&mut self, order: DocumentOrder, text: &str) {
         let bytes = text.as_bytes();
-        // Only a NUL and a character above U+FFFF need another encoding.
-        if !bytes.iter().any(|byte| *byte == 0 || *byte >= 0xF0) {
+        let is_utf16 = order == DocumentOrder::RdfToolkit;
+        // Only a NUL needs another encoding and, in the order of UTF-16, a
+        // character above U+FFFF.
+        if !bytes
+            .iter()
+            .any(|byte| *byte == 0 || (is_utf16 && *byte >= 0xF0))
+        {
             self.0.extend_from_slice(bytes);
             return;
         }
         for character in text.chars() {
             match character {
                 '\0' => self.0.extend([0x00, 0xFF]),
-                '\u{10000}'.. => {
+                '\u{10000}'.. if is_utf16 => {
                     for unit in character.encode_utf16(&mut [0; 2]) {
                         self.surrogate(*unit);
                     }
@@ -89,7 +97,7 @@ impl SortKey {
 
 #[cfg(test)]
 mod tests {
-    use {super::SortKey, crate::text::Utf16Order, proptest::prelude::*};
+    use {super::SortKey, crate::DocumentOrder, proptest::prelude::*};
 
     /// Text that is dense in the characters whose order is special.
     fn text() -> impl Strategy<Value = String> {
@@ -113,25 +121,34 @@ mod tests {
 
     proptest! {
         #[test]
-        fn keys_compare_as_java_strings(
+        fn keys_compare_as_their_texts(
             left in (text(), text()),
             right in (text(), text()),
         ) {
-            let key = |(first, second): &(String, String)| {
-                let mut key = SortKey::of(first);
-                key.text(second);
-                key
-            };
-            let units = |(first, second): &(String, String)| {
-                [first, second].map(|text| {
-                    text.encode_utf16().collect::<Vec<_>>()
-                })
-            };
-            let expected = units(&left).cmp(&units(&right));
-            prop_assert_eq!(key(&left).cmp(&key(&right)), expected);
+            for order in [DocumentOrder::RdfToolkit, DocumentOrder::Form1] {
+                let key = |(first, second): &(String, String)| {
+                    let mut key = SortKey::of(order, first);
+                    key.text(order, second);
+                    key
+                };
+                let expected = order
+                    .compare_text(&left.0, &right.0)
+                    .then_with(|| order.compare_text(&left.1, &right.1));
+                prop_assert_eq!(key(&left).cmp(&key(&right)), expected);
+            }
+        }
+
+        #[test]
+        fn texts_compare_as_in_java_or_by_code_point(left in text(), right in text()) {
+            let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+            let points = |text: &str| text.chars().collect::<Vec<_>>();
             prop_assert_eq!(
-                Utf16Order::compare(&left.0, &right.0),
-                units(&left)[0].cmp(&units(&right)[0])
+                DocumentOrder::RdfToolkit.compare_text(&left, &right),
+                units(&left).cmp(&units(&right))
+            );
+            prop_assert_eq!(
+                DocumentOrder::Form1.compare_text(&left, &right),
+                points(&left).cmp(&points(&right))
             );
         }
     }

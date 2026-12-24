@@ -1,9 +1,7 @@
-//! The order of whole graphs, through the public interface.
-
-mod common;
+//! The order of rdf-toolkit.
 
 use {
-    common::{Graph, Random, Stage},
+    super::common::{Graph, Random, Stage},
     proptest::prelude::*,
     rdf_canonical_form::{Budget, OrderingError, OrderingLimits},
     std::num::NonZeroUsize,

@@ -2,7 +2,7 @@
 
 use {
     crate::{
-        Budget, OrderingError, OrderingLimits, SubjectTree,
+        Budget, DocumentOrder, OrderingError, OrderingLimits, SubjectTree,
         key::SortKey,
         row::{PlacedRow, Retained},
         session::{Sorted, Sorting},
@@ -14,11 +14,12 @@ use {
 
 /// The statements of one graph, as a stream of top-level subjects in
 /// document order: the ontology headers, the other IRIs, and then the blank
-/// nodes that nothing refers to.
+/// nodes that are not nested.
 ///
 /// One subject at a time is in memory. Reading them all removes the files of
 /// the sorts; [`Self::close`] does so earlier.
 pub struct OrderedGraph {
+    order: DocumentOrder,
     limits: OrderingLimits,
     ontology: Option<Iri<String>>,
     placed: Option<Sorted<PlacedRow>>,
@@ -35,12 +36,14 @@ enum Unnamed {
 impl OrderedGraph {
     pub(crate) async fn open(
         sorter: SorterHandle,
+        order: DocumentOrder,
         limits: OrderingLimits,
         ontology: Option<Iri<String>>,
         placed: Sorted<PlacedRow>,
     ) -> Result<Self, OrderingError> {
         let unnamed = Sorting::open(&sorter, "top-level blank nodes", false).await?;
         Ok(Self {
+            order,
             limits,
             ontology,
             placed: Some(placed),
@@ -69,9 +72,9 @@ impl OrderedGraph {
                 break;
             };
             if matches!(top, Subject::Iri(_)) {
-                return SubjectTree::new(top, triples, self.limits).map(Some);
+                return SubjectTree::new(top, triples, self.order, self.limits).map(Some);
             }
-            let key = SubjectTree::content_key(&top, triples.clone(), self.limits)?;
+            let key = SubjectTree::content_key(&top, triples.clone(), self.order, self.limits)?;
             let bytes =
                 key.retained_bytes() + triples.iter().map(Retained::retained_bytes).sum::<usize>();
             // The top-level subject comes first in its group.
@@ -87,7 +90,7 @@ impl OrderedGraph {
             return Ok(None);
         };
         let top = triples[0].subject().clone();
-        SubjectTree::new(top, triples, self.limits).map(Some)
+        SubjectTree::new(top, triples, self.order, self.limits).map(Some)
     }
 
     /// Drop the remaining subjects and wait until their files are removed.

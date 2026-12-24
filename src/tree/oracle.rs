@@ -9,11 +9,12 @@ use {
         build::Builder,
         collection::Members,
         encode::KeyEncoder,
-        node::{Node, NodeId, Value},
+        node::{Node, NodeId},
         sort::Sorter,
+        value::Value,
     },
     crate::{
-        OrderingLimits,
+        DocumentOrder, OrderingLimits,
         vocabulary::{RDF_FIRST, RDF_NIL, RDF_REST, RDF_TYPE},
     },
     iri_rfc3987::Iri,
@@ -29,6 +30,8 @@ enum Found {
     Content(Ordering),
     Labels,
 }
+
+const ORDER: DocumentOrder = DocumentOrder::RdfToolkit;
 
 const EQUAL: Found = Found::Content(Ordering::Equal);
 
@@ -264,8 +267,8 @@ fn agrees(left: &Shape, right: &Shape, members: Members) -> Option<Found> {
         statements.add(&top, predicate, value);
     }
     let top = Subject::BlankNode(top);
-    let nodes = Builder::build(top, statements.triples);
-    let mut sorter = Sorter::new(nodes, OrderingLimits::default()).unwrap();
+    let nodes = Builder::build(top, statements.triples, ORDER);
+    let mut sorter = Sorter::new(nodes, ORDER, OrderingLimits::default()).unwrap();
     let collections = sorter.sort_values(members).unwrap();
     let nodes = sorter.into_nodes();
     let node = |at: usize| nodes[0].properties[at].values[0].node();
@@ -277,7 +280,7 @@ fn agrees(left: &Shape, right: &Shape, members: Members) -> Option<Found> {
     };
     let found = oracle.nodes(left, right);
     let key = |node| {
-        KeyEncoder::encode(&nodes, &collections, node, usize::MAX)
+        KeyEncoder::encode(&nodes, &collections, node, ORDER, usize::MAX)
             .unwrap_or_else(|_| unreachable!("there is no limit"))
     };
     let order = key(left).cmp(&key(right));
