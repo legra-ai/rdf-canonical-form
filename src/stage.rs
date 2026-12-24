@@ -2,14 +2,14 @@
 
 use {
     crate::{
-        Budget, DocumentOrder, OrderedGraph, OrderingError, OrderingLimits, UnorderedTerm,
+        Budget, Comment, CommentPlace, DocumentOrder, OrderedGraph, OrderingError, OrderingLimits,
+        UnorderedTerm,
+        comment::PlacedComment,
+        entry::Entry,
         headers::Headers,
         labels::{LabelScope, Mentions, Relabelling},
         references::Referrers,
-        row::{
-            AncestorRow, PlacedKey, PlacedRow, ReferenceRow, Referrer, Retained, StatementDigest,
-            StatementKey,
-        },
+        row::{AncestorRow, PlacedKey, PlacedRow, ReferenceRow, Referrer, Retained, StatementKey},
         session::{Sorted, Sorting},
     },
     rdf_structural_model::{
@@ -24,7 +24,7 @@ pub struct OrderingStage {
     sorter: SorterHandle,
     order: DocumentOrder,
     limits: OrderingLimits,
-    statements: Sorting<StatementKey, Triple>,
+    statements: Sorting<StatementKey, Entry>,
     references: Sorting<ReferenceRow, ReferenceRow>,
     headers: Headers,
 }
@@ -93,10 +93,35 @@ impl OrderingStage {
             Term::Literal(_) => {}
             Term::Extension(never) => match *never {},
         }
-        let key = StatementKey::of(&triple);
-        let bytes =
-            size_of::<StatementKey>() + triple.subject().retained_bytes() + triple.retained_bytes();
-        self.statements.push(key, triple, bytes).await
+        self.push(Entry::Statement(triple)).await
+    }
+
+    /// Add a comment, which the [`SubjectTree`](crate::SubjectTree) returns
+    /// at the same `place`. It makes no difference to the order of the
+    /// statements or to the labels of the blank nodes. No two comments of one
+    /// graph may start at the same position.
+    ///
+    /// # Errors
+    ///
+    /// [`OrderingError::ReservedScope`] and [`Budget::TripleDepth`] for the
+    /// terms of the place, and the errors of the sorts.
+    pub async fn comment(
+        &mut self,
+        place: CommentPlace,
+        comment: Comment,
+    ) -> Result<(), OrderingError> {
+        if let CommentPlace::Value(triple) | CommentPlace::ValueLine(triple) = &place {
+            Self::check_depth(triple)?;
+        }
+        Self::check_scopes(&place)?;
+        let comment = Box::new(PlacedComment { place, comment });
+        self.push(Entry::Comment(comment)).await
+    }
+
+    async fn push(&mut self, entry: Entry) -> Result<(), OrderingError> {
+        let key = StatementKey::of(&entry);
+        let bytes = StatementKey::bytes(&entry) + entry.retained_bytes();
+        self.statements.push(key, entry, bytes).await
     }
 
     async fn reference(
@@ -123,9 +148,9 @@ impl OrderingStage {
         Ok(())
     }
 
-    fn check_scopes(triple: &Triple) -> Result<(), OrderingError> {
+    fn check_scopes(mentions: &impl Mentions) -> Result<(), OrderingError> {
         let mut reserved = None;
-        triple.each_node(&mut |node| {
+        mentions.each_node(&mut |node| {
             if LabelScope::has(node) {
                 reserved = Some(node);
             }
@@ -172,12 +197,12 @@ impl OrderingStage {
     async fn place(
         sorter: &SorterHandle,
         headers: &Headers,
-        statements: &mut Sorted<Triple>,
+        statements: &mut Sorted<Entry>,
         mut tops: Sorted<AncestorRow>,
     ) -> Result<Sorted<PlacedRow>, OrderingError> {
         let mut placed = Sorting::open(sorter, "document order", false).await?;
-        while let Some(triple) = statements.next().await? {
-            let top = match triple.subject() {
+        while let Some(entry) = statements.next().await? {
+            let top = match entry.subject() {
                 Subject::BlankNode(node) => {
                     // Both sides are ordered by blank node.
                     while tops.peek().await?.is_some_and(|row| row.node < *node) {
@@ -190,8 +215,8 @@ impl OrderingStage {
                 }
                 _ => None,
             };
-            let digest = StatementDigest::of(&triple);
-            let row = PlacedRow::new(top, triple);
+            let digest = entry.digest();
+            let row = PlacedRow::new(top, entry);
             let (tier, top) = headers.place(row.top());
             let key = PlacedKey { tier, top, digest };
             let bytes = size_of::<PlacedKey>() + key.top.retained_bytes() + row.retained_bytes();

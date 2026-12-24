@@ -3,6 +3,7 @@
 use {
     super::{
         collection::Members,
+        comments::CommentKeys,
         encode::{KeyEncoder, KeyTooLong},
         node::{Node, NodeId},
         value::Value,
@@ -24,15 +25,23 @@ pub(super) struct Sorter {
     limits: OrderingLimits,
     /// The bytes of sort key that may still be made.
     key_bytes: usize,
+    comments: CommentKeys,
+    /// What the comments in each node come down to; empty without comments.
+    // bounded: one per node of the tree.
+    comment_keys: Vec<[u8; 32]>,
 }
 
 impl Sorter {
     pub(super) fn new(
         nodes: Vec<Node>,
+        comments: CommentKeys,
         order: DocumentOrder,
         limits: OrderingLimits,
     ) -> Result<Self, OrderingError> {
+        let count = if comments.is_empty() { 0 } else { nodes.len() };
         let sorter = Self {
+            comments,
+            comment_keys: vec![[0; 32]; count],
             nodes,
             order,
             limits,
@@ -50,13 +59,21 @@ impl Sorter {
             for property in 0..self.nodes[node].properties.len() {
                 self.sort_property(node, property, &collections)?;
             }
+            if !self.comment_keys.is_empty() {
+                let key = self.comments.key(&self.nodes, node, &self.comment_keys);
+                self.comment_keys[node] = key;
+            }
         }
         Ok(collections)
     }
 
     /// The key of the top-level subject.
     pub(super) fn key(&mut self, collections: &[bool]) -> Result<SortKey, OrderingError> {
-        self.encode(NodeId(0), collections)
+        let mut key = self.encode(NodeId(0), collections)?;
+        if let Some(comments) = self.comment_keys.first() {
+            key.bytes(comments);
+        }
+        Ok(key)
     }
 
     /// Move the leading predicates and types to the front.
@@ -125,7 +142,11 @@ impl Sorter {
             .into_iter()
             .map(|node| Ok((self.encode(node, collections)?, node)))
             .collect::<Result<Vec<_>, OrderingError>>()?;
-        keyed.sort_by(|(left, _), (right, _)| left.cmp(right));
+        let comments = &self.comment_keys;
+        keyed.sort_by(|(left, at), (right, other)| {
+            let comments = || comments.get(at.0).cmp(&comments.get(other.0));
+            left.cmp(right).then_with(comments)
+        });
         let values = &mut self.nodes[node].properties[property].values;
         for (value, (_, node)) in values[first..].iter_mut().zip(keyed) {
             *value = Value::Node(node);

@@ -27,7 +27,7 @@ impl NodeDigest {
 
 /// The new names of the blank nodes of one statement.
 // bounded: by the terms of one statement.
-pub(super) type Renames = BTreeMap<NodeDigest, BlankNodeId<String>>;
+pub(crate) type Renames = BTreeMap<NodeDigest, BlankNodeId<String>>;
 
 /// A statement or term that can have blank nodes in it.
 pub(crate) trait Mentions {

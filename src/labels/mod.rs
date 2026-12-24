@@ -13,7 +13,12 @@ mod relabel;
 mod scope;
 mod work;
 
-pub(crate) use {assign::Labelled, mentions::Mentions, relabel::Relabelling, scope::LabelScope};
+pub(crate) use {
+    assign::Labelled,
+    mentions::{Mentions, Renames},
+    relabel::Relabelling,
+    scope::LabelScope,
+};
 
 #[cfg(test)]
 mod rdfc_tests;

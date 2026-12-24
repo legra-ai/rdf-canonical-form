@@ -14,7 +14,8 @@ fail with an error instead of sorting more slowly.
 
 Outside that budget, three things are in memory:
 
-- one top-level subject at a time, with everything nested in it;
+- one top-level subject at a time, with everything nested in it and its
+  comments;
 - the IRIs that the graph declares as ontologies;
 - in form 1, one group of connected blank nodes at a time, if some of them need
   a label. Two blank nodes are connected if one statement has both.
