@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod boxed;
 mod comment;
 mod entry;
 mod error;

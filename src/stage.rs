@@ -4,14 +4,15 @@ use {
     crate::{
         Budget, Comment, CommentPlace, DocumentOrder, OrderedGraph, OrderingError, OrderingLimits,
         UnorderedTerm,
+        boxed::Boxed,
         comment::PlacedComment,
         entry::Entry,
         headers::Headers,
         labels::{LabelScope, Mentions, Relabelling},
         placing::Placing,
-        references::Referrers,
-        row::{ReferencePlace, ReferenceRow, Referrer, Retained, StatementKey},
-        session::Sorting,
+        references::{Places, Referrers},
+        row::{PlacedRow, ReferencePlace, ReferenceRow, Referrer, Retained, StatementKey},
+        session::{Sorted, Sorting},
     },
     rdf_structural_model::{BlankNodeId, MAX_TRIPLE_TERM_DEPTH, NestingDepth, Term, Triple},
     sort_governor::SorterHandle,
@@ -172,29 +173,49 @@ impl OrderingStage {
     /// inline. In form 1, [`OrderingError::Budget`] when the labels of the
     /// blank nodes take too much memory or work. And the errors of the sorts.
     pub async fn finish(self) -> Result<OrderedGraph, OrderingError> {
-        let references = self.references.finish().await?;
-        let referrers = Referrers::resolve(&self.sorter, self.order, references).await?;
-        let statements = self.statements.finish().await?;
+        let Self {
+            sorter,
+            order,
+            limits,
+            statements,
+            references,
+            headers,
+        } = self;
+        let references = Boxed::make(|| references.finish()).await?;
+        let referrers = Boxed::make(|| Referrers::resolve(&sorter, order, references)).await?;
+        let statements = Boxed::make(|| statements.finish()).await?;
         let found = match referrers {
-            Referrers::Resolved(found) => *found,
+            Referrers::Resolved(found) => found,
             Referrers::Cycle(node) => {
-                return Err(Referrers::cycle(node, statements).await?);
+                return Err(Boxed::make(|| Referrers::cycle(node, statements)).await?);
             }
         };
-        let mut placing = Placing::open(&self.sorter, &self.headers).await?;
-        match found.labelled {
-            None => placing.merge(statements, found.tops).await?,
+        let placed =
+            Boxed::make(|| Self::place(&sorter, limits, &headers, statements, found)).await?;
+        let ontology = headers.into_first();
+        Boxed::make(|| OrderedGraph::open(sorter, order, limits, ontology, placed)).await
+    }
+
+    /// Sort every statement under the top-level subject it belongs to.
+    async fn place(
+        sorter: &SorterHandle,
+        limits: OrderingLimits,
+        headers: &Headers,
+        statements: Sorted<Entry>,
+        found: Box<Places>,
+    ) -> Result<Sorted<PlacedRow>, OrderingError> {
+        let Places { tops, labelled } = *found;
+        let mut placing = Placing::open(sorter, headers).await?;
+        match labelled {
+            None => Boxed::make(|| placing.merge(statements, tops)).await?,
             Some(labelled) => {
-                let (sorter, limits) = (&self.sorter, self.limits);
-                let tops = found.tops;
-                let relabel =
-                    Relabelling::apply(sorter, limits, statements, tops, labelled, &mut placing);
-                Box::pin(relabel).await?;
+                Boxed::make(|| {
+                    Relabelling::apply(sorter, limits, statements, tops, labelled, &mut placing)
+                })
+                .await?;
             }
         }
-        let placed = placing.finish().await?;
-        let ontology = self.headers.into_first();
-        OrderedGraph::open(self.sorter, self.order, self.limits, ontology, placed).await
+        placing.finish().await
     }
 
     fn unordered(triple: Triple, term: UnorderedTerm) -> OrderingError {
