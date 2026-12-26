@@ -213,6 +213,45 @@ async fn comments_go_with_their_nodes() {
     }
 }
 
+/// Repeated statements come once, but every comment stays, also if another one
+/// has the same text at the same place.
+#[tokio::test]
+async fn equal_comments_all_stay() {
+    let node = Subject::try_from(Graph::term("_:n")).unwrap();
+    let triple = Triple::new(node.clone(), Graph::iri("urn:p"), Graph::term("urn:o"));
+    let mut parts = Vec::new();
+    for at in 0..3 {
+        let places = [
+            CommentPlace::Subject(node.clone()),
+            CommentPlace::ValueLine(triple.clone()),
+        ];
+        for (place, offset) in places.into_iter().zip([10, 20]) {
+            let comment = comment(" TODO", offset + at);
+            parts.push(Part::Comment(GraphName::Default, place, comment));
+        }
+        let quad = Quad::new(triple.clone(), GraphName::Default);
+        parts.push(Part::Statement(quad));
+    }
+    let labelled = Labelled::of(parts).await;
+    assert_eq!(labelled.quads().len(), 1);
+    let mut offsets: Vec<_> = labelled
+        .0
+        .iter()
+        .filter_map(|part| match part {
+            Part::Comment(_, place, comment) => {
+                let is_beside = matches!(place, CommentPlace::ValueLine(_));
+                assert_eq!(comment.text(), " TODO");
+                Some((is_beside, comment.position().byte_offset()))
+            }
+            Part::Statement(_) => None,
+        })
+        .collect();
+    offsets.sort_unstable();
+    let expected = [10, 11, 12].map(|at| (false, at));
+    let beside = [20, 21, 22].map(|at| (true, at));
+    assert_eq!(offsets, [expected, beside].concat());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
