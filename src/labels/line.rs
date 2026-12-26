@@ -84,6 +84,28 @@ impl Line {
         }
     }
 
+    /// The line with the text that `known` has for a blank node in its place.
+    pub(super) fn replace(self, known: impl Fn(NodeIndex) -> Option<String>) -> Self {
+        let parts = self.parts.into_iter().map(|part| match part {
+            Part::Node(node) => known(node).map_or(part, Part::Text),
+            text @ Part::Text(_) => text,
+        });
+        let mentions = self.mentions.into_iter();
+        Self {
+            parts: parts.collect(),
+            predicate: self.predicate,
+            mentions: mentions.filter(|it| known(it.node).is_none()).collect(),
+        }
+    }
+
+    /// The line for `count` lines that are equal.
+    pub(super) fn times(mut self, count: usize) -> Self {
+        if count > 1 {
+            self.parts.push(Part::Text(format!(" * {count}")));
+        }
+        self
+    }
+
     /// The line, with `name` for each blank node.
     pub(super) fn render(&self, mut name: impl FnMut(NodeIndex, &mut String)) -> String {
         let mut line = String::new();

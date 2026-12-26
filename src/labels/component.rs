@@ -4,6 +4,7 @@
 use {
     super::{
         content::{ContentDigests, Hash},
+        family::Family,
         line::{Line, NodeNumbers},
         rdfc::Rdfc10,
         work::{Exhausted, Work},
@@ -36,9 +37,18 @@ impl SourceLabel {
     }
 }
 
+/// Which blank nodes get a label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LabelledNodes {
+    /// Those that cannot be nested where they are used.
+    Shared,
+    /// All of them.
+    All,
+}
+
 /// Every statement that mentions one of the blank nodes.
-#[derive(Default)]
 pub(super) struct Component {
+    which: LabelledNodes,
     numbers: NodeNumbers,
     // bounded: by the byte limit of one component.
     lines: BTreeSet<Line>,
@@ -69,6 +79,16 @@ pub(super) struct Canonical {
 }
 
 impl Component {
+    pub(super) fn new(which: LabelledNodes) -> Self {
+        Self {
+            which,
+            numbers: NodeNumbers::default(),
+            lines: BTreeSet::new(),
+            labelled: Vec::new(),
+            graphs: Vec::new(),
+        }
+    }
+
     /// Add a statement, after all nodes that need a label.
     pub(super) fn statement(&mut self, triple: &Triple, graph: Option<&Subject>) {
         self.number();
@@ -125,7 +145,9 @@ impl Component {
         let distinct: BTreeSet<_> = nodes.iter().map(|(number, _)| contents[*number]).collect();
         let is_distinct = distinct.len() == nodes.len();
         let mut positions = vec![0; count];
-        if is_distinct {
+        if self.which == LabelledNodes::All {
+            positions = Family::of(&lines, count).positions(&lines, &contents, work)?;
+        } else if is_distinct {
             // The contents tell all labels apart. The other blank nodes are
             // nested, and two with one content are interchangeable.
             nodes.sort_by_key(|(number, _)| contents[*number]);
