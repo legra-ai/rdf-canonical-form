@@ -3,7 +3,7 @@
 
 use {
     super::{
-        component::{Component, SourceLabel},
+        component::{Component, LabelledNodes, SourceLabel},
         connect::{Connections, Edge},
         content::Hash,
         mentions::{Mentions, NodeDigest},
@@ -24,7 +24,7 @@ use {
 
 /// The label of a blank node of the source.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct LabelRow {
+pub(crate) struct LabelRow {
     pub(super) node: NodeDigest,
     pub(super) label: String,
 }
@@ -84,6 +84,7 @@ struct RankRow {
 pub(crate) struct Labels {
     sorter: SorterHandle,
     limits: OrderingLimits,
+    which: LabelledNodes,
     connections: Connections,
     facts: Sorting<FactKey, FactRow>,
 }
@@ -95,8 +96,10 @@ impl Labels {
     pub(crate) async fn open(
         sorter: &SorterHandle,
         limits: OrderingLimits,
+        which: LabelledNodes,
     ) -> Result<Self, OrderingError> {
         Ok(Self {
+            which,
             connections: Connections::open(sorter).await?,
             facts: Sorting::open(sorter, "blank node facts", true).await?,
             sorter: sorter.clone(),
@@ -162,7 +165,7 @@ impl Labels {
         }
         let groups = self.connections.groups().await?;
         let facts = Self::by_group(&self.sorter, self.facts.finish().await?, groups).await?;
-        let ranked = Self::rank(&self.sorter, facts, self.limits).await?;
+        let ranked = Self::rank(&self.sorter, facts, self.limits, self.which).await?;
         Self::name(&self.sorter, ranked).await
     }
 
@@ -211,6 +214,7 @@ impl Labels {
         sorter: &SorterHandle,
         mut facts: Sorted<FactRow>,
         limits: OrderingLimits,
+        which: LabelledNodes,
     ) -> Result<Sorted<RankRow>, OrderingError> {
         let mut ranked = Sorting::open(sorter, "labels", false).await?;
         while let Some(row) = facts.next().await? {
@@ -223,7 +227,7 @@ impl Labels {
             let budget = |budget: fn(_, _) -> Budget, limit| {
                 OrderingError::Budget(budget(Box::new(first.clone()), limit))
             };
-            let mut component = Component::default();
+            let mut component = Component::new(which);
             let mut bytes = first.retained_bytes();
             component.labelled(first.clone());
             while let Some(row) = facts.peek().await?.filter(|it| it.key.node == group) {
