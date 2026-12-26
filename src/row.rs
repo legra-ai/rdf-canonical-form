@@ -1,7 +1,10 @@
 //! The rows of the external sorts.
 
 use {
-    crate::{entry::Entry, key::SortKey},
+    crate::{
+        entry::{Entry, InGraph},
+        key::SortKey,
+    },
     iri_rfc3987::Iri,
     rdf_structural_model::{
         BlankNodeId, LanguageTag, Literal, LiteralFacets, Subject, Term, Triple,
@@ -16,11 +19,7 @@ pub(crate) struct StatementDigest(#[serde(with = "serde_bytes")] [u8; 32]);
 impl StatementDigest {
     pub(crate) fn of(triple: &Triple) -> Self {
         let mut hasher = Preimage::default();
-        match triple.subject() {
-            Subject::Iri(iri) => hasher.part(0, iri.as_str()),
-            Subject::BlankNode(node) => hasher.blank(node),
-            Subject::Extension(never) => match *never {},
-        }
+        hasher.subject(triple.subject());
         hasher.part(0, triple.predicate().as_str());
         match triple.object() {
             Term::Iri(iri) => hasher.part(0, iri.as_str()),
@@ -31,6 +30,27 @@ impl StatementDigest {
             }
             Term::Extension(never) => match *never {},
         }
+        Self(*hasher.0.finalize().as_bytes())
+    }
+
+    /// Of a statement in a graph. In the default graph it is that of the
+    /// statement itself.
+    pub(crate) fn of_quad(triple: &Triple, graph: Option<&Subject>) -> Self {
+        let statement = Self::of(triple);
+        let Some(graph) = graph else {
+            return statement;
+        };
+        let mut hasher = Preimage::default();
+        hasher.0.update(&[7]).update(&statement.0);
+        hasher.subject(graph);
+        Self(*hasher.0.finalize().as_bytes())
+    }
+
+    /// Of a graph itself.
+    pub(crate) fn of_graph(name: &Subject) -> Self {
+        let mut hasher = Preimage::default();
+        hasher.0.update(&[8]);
+        hasher.subject(name);
         Self(*hasher.0.finalize().as_bytes())
     }
 
@@ -55,6 +75,14 @@ impl Preimage {
         self.0.update(&[kind]);
         self.0.update(&(text.len() as u64).to_le_bytes());
         self.0.update(text.as_bytes());
+    }
+
+    fn subject(&mut self, subject: &Subject) {
+        match subject {
+            Subject::Iri(iri) => self.part(0, iri.as_str()),
+            Subject::BlankNode(node) => self.blank(node),
+            Subject::Extension(never) => match *never {},
+        }
     }
 
     fn blank(&mut self, node: &BlankNodeId<String>) {
@@ -100,18 +128,24 @@ impl StatementKey {
     }
 }
 
-/// A mention of a blank node other than as a subject, ordered by that node.
+/// Where a blank node is used, ordered by that node.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct ReferenceRow {
     pub(crate) node: BlankNodeId<String>,
     pub(crate) place: ReferencePlace,
 }
 
-/// Where a statement refers to a blank node.
+/// Where a blank node is used. In a dataset, a node that is used in several
+/// graphs cannot be nested, so there is one row for each graph.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum ReferencePlace {
+    /// A graph with a statement that has the node anywhere. These rows come
+    /// first.
+    Graph(InGraph),
+    /// The name of a graph, with a subject in that graph if it has any.
+    Name(Option<Subject>),
     /// In a triple term, where the node cannot be nested, of a statement with
-    /// this subject. These rows come first.
+    /// this subject.
     TripleTerm(Subject),
     /// The object itself.
     Object(Referrer),
@@ -119,10 +153,12 @@ pub(crate) enum ReferencePlace {
 
 impl ReferencePlace {
     /// The subject of the statement.
-    pub(crate) const fn subject(&self) -> &Subject {
+    pub(crate) const fn subject(&self) -> Option<&Subject> {
         match self {
-            Self::TripleTerm(subject) => subject,
-            Self::Object(referrer) => &referrer.subject,
+            Self::Graph(_) => None,
+            Self::Name(subject) => subject.as_ref(),
+            Self::TripleTerm(subject) => Some(subject),
+            Self::Object(referrer) => Some(&referrer.subject),
         }
     }
 }
@@ -145,17 +181,31 @@ pub(crate) struct AncestorRow {
     pub(crate) is_top: bool,
 }
 
+/// Orders graphs: the default graph, then those named by an IRI, and then
+/// those named by a blank node, by its label.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct GraphKey(pub(crate) Option<(bool, SortKey)>);
+
+impl GraphKey {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.0.as_ref().map_or(0, |(_, key)| key.retained_bytes())
+    }
+}
+
 /// Orders statements by the top-level subject they are written under.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct PlacedKey {
+    pub(crate) graph: GraphKey,
     pub(crate) tier: Tier,
     pub(crate) top: SortKey,
     pub(crate) digest: StatementDigest,
 }
 
-/// The groups of top-level subjects, in document order.
+/// The groups of what a graph has, in document order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Tier {
+    /// The graph itself, with its comments.
+    Graph,
     Ontology,
     Iri,
     BlankNode,
@@ -176,6 +226,10 @@ impl PlacedRow {
 
     pub(crate) fn top(&self) -> &Subject {
         self.top.as_ref().unwrap_or(self.entry.subject())
+    }
+
+    pub(crate) const fn entry(&self) -> &Entry {
+        &self.entry
     }
 
     pub(crate) fn into_entry(self) -> Entry {
@@ -213,12 +267,13 @@ impl Retained for BlankNodeId<String> {
 impl Retained for ReferenceRow {
     fn retained_bytes(&self) -> usize {
         let property = match &self.place {
-            ReferencePlace::TripleTerm(_) => 0,
+            ReferencePlace::Graph(graph) => graph.retained_bytes(),
+            ReferencePlace::Name(_) | ReferencePlace::TripleTerm(_) => 0,
             ReferencePlace::Object(referrer) => referrer.property.as_str().len(),
         };
         size_of::<Self>()
             + self.node.retained_bytes()
-            + self.place.subject().retained_bytes()
+            + self.place.subject().map_or(0, Retained::retained_bytes)
             + property
     }
 }

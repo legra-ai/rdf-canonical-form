@@ -58,6 +58,28 @@ label, and so on. Which one is second follows from
 are connected with it, so it depends on the graph alone. This crate extends
 RDFC-1.0 to blank nodes in triple terms.
 
+## Datasets in form 1
+
+`OrderingStage::open_dataset` takes the statements of several graphs. The
+default graph comes first. The named graphs follow: those with an IRI by code
+point, and then those whose name is a blank node, by its label. In each graph
+the subjects have the order above. A graph without statements stays, if it is
+declared.
+
+A blank node is one node in all graphs of a dataset. These get a label, besides
+those above:
+
+- a blank node in the statements of more than one graph;
+- a blank node that is the name of a graph.
+
+The hash of a label also has the graph of each statement. A blank node that is
+the name of a graph says what is in that graph too. So a label can change when
+a statement moves to another graph. A dataset with a default graph alone has the
+same order and the same labels as that graph.
+
+All statements in a graph whose name is a blank node are connected with that
+name, and `OrderingLimits::with_component_bytes` bounds them together.
+
 # The order of rdf-toolkit
 
 The order is that of the EDM Council's

@@ -8,7 +8,7 @@ use {
         rdfc::Rdfc10,
         work::{Exhausted, Work},
     },
-    rdf_structural_model::{BlankNodeId, Triple},
+    rdf_structural_model::{BlankNodeId, Subject, Triple},
     std::collections::BTreeSet,
 };
 
@@ -39,8 +39,9 @@ pub(super) struct Canonical {
 }
 
 impl Component {
-    pub(super) fn statement(&mut self, triple: &Triple) {
-        self.lines.insert(Line::of(triple, &mut self.numbers));
+    pub(super) fn statement(&mut self, triple: &Triple, graph: Option<&Subject>) {
+        self.lines
+            .insert(Line::of(triple, graph, &mut self.numbers));
     }
 
     pub(super) fn labelled(&mut self, node: BlankNodeId<String>) {

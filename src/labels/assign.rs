@@ -12,6 +12,7 @@ use {
     },
     crate::{
         Budget, OrderingError, OrderingLimits,
+        entry::InGraph,
         row::{Retained, StatementDigest},
         session::{Sorted, Sorting},
     },
@@ -33,8 +34,8 @@ pub(super) struct LabelRow {
 enum Fact {
     /// It needs a label.
     Labelled(BlankNodeId<String>),
-    /// A statement in which it is the first blank node.
-    Statement(Box<Triple>),
+    /// A statement in which it is the first blank node, and its graph.
+    Statement(Box<Triple>, InGraph),
 }
 
 /// Orders the facts by blank node or by group, with [`Fact::Labelled`] first
@@ -101,10 +102,17 @@ impl Labels {
     }
 
     /// Add a statement. One without blank nodes makes no difference.
-    pub(crate) async fn statement(&mut self, triple: &Triple) -> Result<(), OrderingError> {
+    pub(crate) async fn statement(
+        &mut self,
+        triple: &Triple,
+        graph: &InGraph,
+    ) -> Result<(), OrderingError> {
         // bounded: by the terms of one statement.
         let mut nodes = Vec::new();
         triple.each_node(&mut |node| nodes.push(NodeDigest::of(node)));
+        if let Some(graph) = graph {
+            graph.each_node(&mut |node| nodes.push(NodeDigest::of(node)));
+        }
         let Some((first, others)) = nodes.split_first() else {
             return Ok(());
         };
@@ -114,9 +122,9 @@ impl Labels {
         let key = FactKey {
             node: *first,
             is_statement: true,
-            fact: StatementDigest::of(triple).into_bytes(),
+            fact: StatementDigest::of_quad(triple, graph.as_deref()).into_bytes(),
         };
-        let fact = Fact::Statement(Box::new(triple.clone()));
+        let fact = Fact::Statement(Box::new(triple.clone()), graph.clone());
         Self::push(&mut self.facts, FactRow { key, fact }).await
     }
 
@@ -141,15 +149,18 @@ impl Labels {
         Self::name(&self.sorter, ranked).await
     }
 
+    fn fact_bytes(fact: &Fact) -> usize {
+        match fact {
+            Fact::Labelled(node) => node.retained_bytes(),
+            Fact::Statement(triple, graph) => triple.retained_bytes() + graph.retained_bytes(),
+        }
+    }
+
     async fn push(
         facts: &mut Sorting<FactKey, FactRow>,
         row: FactRow,
     ) -> Result<(), OrderingError> {
-        let bytes = 2 * size_of::<FactKey>()
-            + match &row.fact {
-                Fact::Labelled(node) => node.retained_bytes(),
-                Fact::Statement(triple) => triple.retained_bytes(),
-            };
+        let bytes = 2 * size_of::<FactKey>() + Self::fact_bytes(&row.fact);
         facts.push(row.key.clone(), row, bytes).await
     }
 
@@ -199,10 +210,7 @@ impl Labels {
             let mut bytes = first.retained_bytes();
             component.labelled(first.clone());
             while let Some(row) = facts.peek().await?.filter(|it| it.key.node == group) {
-                bytes += match &row.fact {
-                    Fact::Labelled(node) => node.retained_bytes(),
-                    Fact::Statement(triple) => triple.retained_bytes(),
-                };
+                bytes += Self::fact_bytes(&row.fact);
                 if bytes > limits.component_bytes {
                     return Err(budget(
                         |node, limit| Budget::ComponentBytes { node, limit },
@@ -211,7 +219,9 @@ impl Labels {
                 }
                 match facts.next().await?.map(|row| row.fact) {
                     Some(Fact::Labelled(node)) => component.labelled(node),
-                    Some(Fact::Statement(triple)) => component.statement(&triple),
+                    Some(Fact::Statement(triple, graph)) => {
+                        component.statement(&triple, graph.as_deref());
+                    }
                     None => {}
                 }
             }

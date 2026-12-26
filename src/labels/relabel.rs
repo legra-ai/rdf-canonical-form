@@ -8,7 +8,7 @@ use {
     },
     crate::{
         OrderingError, OrderingLimits,
-        entry::Entry,
+        entry::{Entry, Item},
         placing::Placing,
         row::{AncestorRow, Retained, StatementDigest, StatementKey},
         session::{Sorted, Sorting},
@@ -84,8 +84,8 @@ impl<'a> Relabelling<'a> {
         if let Some(row) = row {
             Self::top(&mut self.tops, row.clone()).await?;
         }
-        if let Entry::Statement(triple) = &entry {
-            self.labels.statement(triple).await?;
+        if let Item::Statement(triple) = &entry.item {
+            self.labels.statement(triple, &entry.graph).await?;
         }
         let digest = entry.digest();
         // bounded: by the terms of one statement.

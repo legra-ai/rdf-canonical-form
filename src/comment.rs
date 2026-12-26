@@ -114,6 +114,17 @@ impl Mentions for CommentPlace {
     }
 }
 
+/// Where a comment stands with a named graph of a dataset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraphPlace {
+    /// Above the graph.
+    Above,
+    /// At the end of the line that opens the graph.
+    Line,
+    /// Below everything that is in the graph.
+    End,
+}
+
 /// Where a comment stands in a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocumentPlace {
@@ -123,8 +134,12 @@ pub enum DocumentPlace {
     Prefix(String),
     /// At the end of the line that declares a prefix for this namespace.
     PrefixLine(String),
-    /// With a part of the graph.
+    /// With a part of the graph, or of the default graph of a dataset.
     Graph(Box<CommentPlace>),
+    /// With a part of the graph with this name.
+    InGraph(Box<Subject>, Box<CommentPlace>),
+    /// With the graph with this name itself.
+    OfGraph(Box<Subject>, GraphPlace),
     /// Below everything.
     End,
 }

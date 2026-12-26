@@ -27,6 +27,9 @@ Comments can go along. `OrderingStage::comment` takes one with the subject,
 property or value that it belongs to, and the `SubjectTree` returns it there. A
 comment makes no difference to the order of the statements.
 
+`OrderingStage::open_dataset` takes a dataset in the same way. The default graph
+comes first, and `OrderedGraph::next_graph` goes to each named graph.
+
 The order depends on the graph alone: not on the order of the source, and not
 on its blank node labels. Graphs larger than memory are sorted on disk.
 
