@@ -13,14 +13,14 @@ use {
 };
 
 #[derive(Clone, Default)]
-struct Dataset {
-    quads: Vec<Quad>,
+pub struct Dataset {
+    pub quads: Vec<Quad>,
     graphs: Vec<GraphName>,
 }
 
 impl Dataset {
     /// The first part is the graph, or empty for the default graph.
-    fn parse(statements: &[(&str, &str, &str, &str)]) -> Self {
+    pub fn parse(statements: &[(&str, &str, &str, &str)]) -> Self {
         let quads = statements.iter().map(|(graph, s, p, o)| {
             let mut triples = Graph::parse(&[(s, p, o)]).0;
             Quad::new(triples.remove(0), Self::name(graph))
@@ -31,7 +31,7 @@ impl Dataset {
         }
     }
 
-    fn name(text: &str) -> GraphName {
+    pub fn name(text: &str) -> GraphName {
         if text.is_empty() {
             return GraphName::Default;
         }
@@ -42,7 +42,7 @@ impl Dataset {
         }
     }
 
-    fn random(random: &mut Random, statements: usize) -> Self {
+    pub fn random(random: &mut Random, statements: usize) -> Self {
         let graphs = ["", "urn:g", "urn:h", "_:n0", "_:n1"];
         let mut quads = Vec::new();
         for _ in 0..statements {
@@ -67,7 +67,7 @@ impl Dataset {
         this
     }
 
-    fn shuffled(&self, random: &mut Random) -> Self {
+    pub fn shuffled(&self, random: &mut Random) -> Self {
         let mut quads = self.quads.clone();
         for at in (1..quads.len()).rev() {
             quads.swap(at, random.below(at + 1));
@@ -209,7 +209,7 @@ async fn one_graph_has_the_order_that_it_has_alone() {
     }
 }
 
-fn comment(text: &str, offset: u64) -> Comment {
+pub fn comment(text: &str, offset: u64) -> Comment {
     let position = DocumentPosition::new(offset, NonZeroU64::MIN);
     Comment::new(text.to_owned(), position, false)
 }

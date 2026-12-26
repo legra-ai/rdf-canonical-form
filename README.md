@@ -30,6 +30,9 @@ comment makes no difference to the order of the statements.
 `OrderingStage::open_dataset` takes a dataset in the same way. The default graph
 comes first, and `OrderedGraph::next_graph` goes to each named graph.
 
+`LabellingStage` gives all blank nodes of a dataset such a label, for N-Triples
+and N-Quads, which cannot nest them.
+
 The order depends on the graph alone: not on the order of the source, and not
 on its blank node labels. Graphs larger than memory are sorted on disk.
 

@@ -13,8 +13,11 @@ impl LabelScope {
         node.scope().as_str() == Self::IRI
     }
 
+    pub(crate) fn iri() -> Iri<String> {
+        Iri::parse(Self::IRI).expect("a constant IRI").into()
+    }
+
     pub(super) fn node(label: String) -> BlankNodeId<String> {
-        let scope = Iri::parse(Self::IRI).expect("a constant IRI").into();
-        BlankNodeId::try_new(scope, label).expect("labels are letters and digits")
+        BlankNodeId::try_new(Self::iri(), label).expect("labels are letters and digits")
     }
 }
