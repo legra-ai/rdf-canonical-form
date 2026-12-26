@@ -318,6 +318,29 @@ fn shuffled(notes: &Notes<'_>, random: &mut Random) -> (Graph, Vec<(CommentPlace
     (Graph(graph), comments)
 }
 
+/// Repeated statements come once, but every comment stays, also if another one
+/// has the same text at the same place. One node has a label, one has none.
+#[tokio::test]
+async fn equal_comments_all_stay() {
+    let graph = Graph::parse(&[
+        ("_:shared", "urn:p", "urn:o"),
+        ("urn:a", "urn:p", "_:shared"),
+        ("urn:b", "urn:p", "_:shared"),
+        ("urn:a", "urn:q", "urn:o"),
+    ]);
+    let mut notes = Notes::on(&graph);
+    for _ in 0..3 {
+        for kind in 0..6 {
+            notes.add(0, kind, "blank");
+            notes.add(3, kind, "named");
+        }
+    }
+    let text = notes.show().await;
+    for word in ["blank", "named"] {
+        assert_eq!(text.matches(word).count(), 18, "{text}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 

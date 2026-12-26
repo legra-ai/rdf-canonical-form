@@ -109,6 +109,8 @@ impl LabellingStage {
 
     /// Add a part. It is returned if it has no blank node. If not, it comes
     /// from [`LabelledDataset::next`], and a repeated statement comes once.
+    /// Comments are told apart by their position alone, as in
+    /// [`OrderingStage::comment`]: no two may start at the same one.
     ///
     /// # Errors
     ///
