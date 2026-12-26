@@ -84,8 +84,10 @@ impl<'a> Relabelling<'a> {
         if let Some(row) = row {
             Self::top(&mut self.tops, row.clone()).await?;
         }
-        if let Item::Statement(triple) = &entry.item {
-            self.labels.statement(triple, &entry.graph).await?;
+        match &entry.item {
+            Item::Statement(triple) => self.labels.statement(triple, &entry.graph).await?,
+            Item::Graph | Item::GraphComment(..) => self.labels.graph(entry.subject()).await?,
+            Item::Comment(_) => {}
         }
         let digest = entry.digest();
         // bounded: by the terms of one statement.

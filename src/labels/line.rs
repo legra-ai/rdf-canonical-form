@@ -72,6 +72,18 @@ impl Line {
         builder.finish(triple)
     }
 
+    /// Says that there is a graph with this name, and nothing in it.
+    pub(super) fn of_empty_graph(node: NodeIndex) -> Self {
+        Self {
+            parts: vec![Part::Text("GRAPH ".to_owned()), Part::Node(node)],
+            predicate: String::new(),
+            mentions: vec![Mention {
+                node,
+                position: "g".to_owned(),
+            }],
+        }
+    }
+
     /// The line, with `name` for each blank node.
     pub(super) fn render(&self, mut name: impl FnMut(NodeIndex, &mut String)) -> String {
         let mut line = String::new();

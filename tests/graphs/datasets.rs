@@ -250,6 +250,68 @@ async fn comments_stay_in_their_graph() {
     );
 }
 
+/// Nothing but a comment tells these nodes apart. A comment stays with its
+/// node, and the label that it gets is the one it had, also with ten nodes or
+/// more.
+#[tokio::test]
+async fn labels_of_equal_nodes_stay_with_their_comments() {
+    // Alone, in one group of connected nodes, and as names of graphs.
+    let shapes = |shape: usize, n: usize| match shape {
+        0 => (format!("_:n{n}"), format!("_:n{n}"), String::new()),
+        1 => (
+            format!("_:n{n}"),
+            format!("_:n{}", (n + 1) % 12),
+            String::new(),
+        ),
+        _ => ("urn:a".to_owned(), "urn:b".to_owned(), format!("_:n{n}")),
+    };
+    for shape in 0..3 {
+        let mut labels: Vec<_> = (0..12).map(|n| format!("n{n}")).collect();
+        for run in 0..3 {
+            let mut stage = Stage::new().dataset().await;
+            let rename = |text: &str| match text.strip_prefix("_:n") {
+                Some(n) => format!("_:{}", labels[n.parse::<usize>().unwrap()]),
+                None => text.to_owned(),
+            };
+            for n in 0..12 {
+                let (subject, object, graph) = shapes(shape, n);
+                let (subject, object, graph) = (rename(&subject), rename(&object), rename(&graph));
+                let dataset = Dataset::parse(&[(&graph, &subject, "urn:p", &object)]);
+                dataset.insert(&mut stage).await;
+                let comment = comment(&n.to_string(), n as u64);
+                if graph.is_empty() {
+                    let subject = Subject::try_from(Graph::term(&subject)).unwrap();
+                    let place = CommentPlace::Subject(subject);
+                    stage.comment(place, comment).await.unwrap();
+                } else {
+                    let name = Subject::try_from(Graph::term(&graph)).unwrap();
+                    let place = GraphPlace::Above;
+                    stage.graph_comment(name, place, comment).await.unwrap();
+                }
+            }
+            let mut graph = stage.finish().await.unwrap();
+            let mut next = vec![String::new(); 12];
+            while let Some(tree) = graph.next_subject().await.unwrap() {
+                let comments = tree.comments(tree.top()).unwrap();
+                let n: usize = comments.above()[0].text().parse().unwrap();
+                next[n] = tree.label(tree.top()).unwrap().to_owned();
+            }
+            while let Some(block) = graph.next_graph().await.unwrap() {
+                let n = block.comments(GraphPlace::Above).next().unwrap();
+                let n: usize = n.text().parse().unwrap();
+                let Subject::BlankNode(node) = block.name() else {
+                    panic!("{block:?}");
+                };
+                next[n] = node.label().to_owned();
+            }
+            if run > 0 {
+                assert_eq!(next, labels, "shape {shape}, run {run}");
+            }
+            labels = next;
+        }
+    }
+}
+
 #[tokio::test]
 async fn subjects_can_be_passed_over() {
     let dataset = Dataset::parse(&[
@@ -287,6 +349,29 @@ async fn a_stage_for_one_graph_refuses_named_graphs() {
     let error = stage.insert_quad(quad).await.unwrap_err();
     assert!(matches!(error, OrderingError::NamedGraph { .. }));
     assert_eq!(error.to_string(), "the graph _:g is not the default graph");
+}
+
+/// Two nodes with another place in a statement of three blank nodes, and the
+/// name of an empty graph beside a node that says the same.
+#[tokio::test]
+async fn nodes_that_only_their_graphs_tell_apart() {
+    let mut empty = Dataset::parse(&[
+        ("_:n0", "_:n1", "urn:p", "_:n1"),
+        ("_:n0", "_:n2", "urn:p", "_:n2"),
+    ]);
+    empty.graphs.push(Dataset::name("_:n2"));
+    let three = Dataset::parse(&[
+        ("", "_:other", "urn:p", "_:shared"),
+        ("_:x", "_:y", "urn:p", "_:free"),
+        ("_:y", "_:x", "urn:p", "_:shared"),
+    ]);
+    let random = &mut Random::new(3);
+    for dataset in [empty, three] {
+        let expected = dataset.order().await;
+        for _ in 0..40 {
+            assert_eq!(dataset.shuffled(random).order().await, expected);
+        }
+    }
 }
 
 proptest! {

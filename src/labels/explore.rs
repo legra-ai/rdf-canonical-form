@@ -101,8 +101,7 @@ impl Call {
         for at in graph.lines_of[node].clone() {
             for mention in lines[at].mentions() {
                 if mention.node != node {
-                    let hash =
-                        graph.hash_related(mention.node, &lines[at], &issuer, &mention.position)?;
+                    let hash = graph.hash_related(node, mention, &lines[at], &issuer)?;
                     related.entry(hash).or_default().push(mention.node);
                 }
             }

@@ -9,8 +9,32 @@ use {
         work::{Exhausted, Work},
     },
     rdf_structural_model::{BlankNodeId, Subject, Triple},
+    serde::{Deserialize, Serialize},
     std::collections::BTreeSet,
 };
+
+/// The label of a blank node in the source, shorter ones first. So `c-2` comes
+/// before `c-10`, and labels that this crate made keep the order in which it
+/// made them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(super) struct SourceLabel {
+    length: usize,
+    label: String,
+}
+
+impl SourceLabel {
+    fn of(node: &BlankNodeId<String>) -> Self {
+        let label = node.label().to_owned();
+        Self {
+            length: label.len(),
+            label,
+        }
+    }
+
+    pub(super) const fn bytes(&self) -> usize {
+        size_of::<Self>() + self.length
+    }
+}
 
 /// Every statement that mentions one of the blank nodes.
 #[derive(Default)]
@@ -19,6 +43,8 @@ pub(super) struct Component {
     // bounded: by the byte limit of one component.
     lines: BTreeSet<Line>,
     labelled: Vec<BlankNodeId<String>>,
+    /// The names of graphs, with statements or without.
+    graphs: Vec<BlankNodeId<String>>,
 }
 
 /// The place of a blank node among those that need a label.
@@ -35,21 +61,58 @@ pub(super) struct Placed {
 pub(super) struct Canonical {
     /// Equal for two components only if they say the same.
     pub(super) digest: Hash,
+    /// Tells two components apart that say the same. This does depend on the
+    /// source: only comments can show which is which, and they stay with their
+    /// node when the document is read again.
+    pub(super) first: Option<SourceLabel>,
     pub(super) nodes: Vec<Placed>,
 }
 
 impl Component {
+    /// Add a statement, after all nodes that need a label.
     pub(super) fn statement(&mut self, triple: &Triple, graph: Option<&Subject>) {
+        self.number();
         self.lines
             .insert(Line::of(triple, graph, &mut self.numbers));
     }
 
     pub(super) fn labelled(&mut self, node: BlankNodeId<String>) {
-        self.numbers.number(&node);
         self.labelled.push(node);
     }
 
-    pub(super) fn canonical(self, work: &mut Work) -> Result<Canonical, Exhausted> {
+    /// Say that a graph has this name.
+    pub(super) fn graph(&mut self, name: BlankNodeId<String>) {
+        self.graphs.push(name);
+    }
+
+    /// A graph with statements needs no line of its own: the source may leave
+    /// out that it is there.
+    fn add_empty_graphs(&mut self) {
+        let full: BTreeSet<_> = self.lines.iter().filter_map(Line::graph).collect();
+        for name in std::mem::take(&mut self.graphs) {
+            let node = self.numbers.number(&name);
+            if !full.contains(&node) {
+                self.lines.insert(Line::of_empty_graph(node));
+            }
+        }
+    }
+
+    /// Give the nodes that need a label the first numbers. Among nodes that
+    /// nothing tells apart the first one stays first.
+    fn number(&mut self) {
+        if self.numbers.len() > 0 {
+            return;
+        }
+        self.labelled.sort_by_cached_key(SourceLabel::of);
+        for node in &self.labelled {
+            self.numbers.number(node);
+        }
+    }
+
+    pub(super) fn canonical(mut self, work: &mut Work) -> Result<Canonical, Exhausted> {
+        self.number();
+        self.add_empty_graphs();
+        let first = self.labelled.first().map(SourceLabel::of);
         let lines: Vec<_> = self.lines.into_iter().collect();
         let count = self.numbers.len();
         let contents = ContentDigests::find(&lines, count, work)?;
@@ -99,6 +162,7 @@ impl Component {
             .collect();
         Ok(Canonical {
             digest: *blake3::hash(text.as_bytes()).as_bytes(),
+            first,
             nodes,
         })
     }

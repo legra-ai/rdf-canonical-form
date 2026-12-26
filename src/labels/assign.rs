@@ -3,7 +3,7 @@
 
 use {
     super::{
-        component::Component,
+        component::{Component, SourceLabel},
         connect::{Connections, Edge},
         content::Hash,
         mentions::{Mentions, NodeDigest},
@@ -16,7 +16,7 @@ use {
         row::{Retained, StatementDigest},
         session::{Sorted, Sorting},
     },
-    rdf_structural_model::{BlankNodeId, Triple},
+    rdf_structural_model::{BlankNodeId, Subject, Triple},
     serde::{Deserialize, Serialize},
     sort_governor::SorterHandle,
     std::fmt::Write as _,
@@ -36,6 +36,8 @@ enum Fact {
     Labelled(BlankNodeId<String>),
     /// A statement in which it is the first blank node, and its graph.
     Statement(Box<Triple>, InGraph),
+    /// It is the name of a graph.
+    Graph(BlankNodeId<String>),
 }
 
 /// Orders the facts by blank node or by group, with [`Fact::Labelled`] first
@@ -64,6 +66,7 @@ struct RankKey {
     content: Hash,
     #[serde(with = "serde_bytes")]
     component: Hash,
+    first: Option<SourceLabel>,
     group: NodeDigest,
     position: u64,
 }
@@ -128,6 +131,20 @@ impl Labels {
         Self::push(&mut self.facts, FactRow { key, fact }).await
     }
 
+    /// Say that there is a graph with this name.
+    pub(crate) async fn graph(&mut self, name: &Subject) -> Result<(), OrderingError> {
+        let Subject::BlankNode(node) = name else {
+            return Ok(());
+        };
+        let key = FactKey {
+            node: NodeDigest::of(node),
+            is_statement: true,
+            fact: StatementDigest::of_graph(name).into_bytes(),
+        };
+        let fact = Fact::Graph(node.clone());
+        Self::push(&mut self.facts, FactRow { key, fact }).await
+    }
+
     /// Find the label of every blank node in `labelled`.
     pub(crate) async fn finish(
         mut self,
@@ -151,7 +168,7 @@ impl Labels {
 
     fn fact_bytes(fact: &Fact) -> usize {
         match fact {
-            Fact::Labelled(node) => node.retained_bytes(),
+            Fact::Labelled(node) | Fact::Graph(node) => node.retained_bytes(),
             Fact::Statement(triple, graph) => triple.retained_bytes() + graph.retained_bytes(),
         }
     }
@@ -222,6 +239,7 @@ impl Labels {
                     Some(Fact::Statement(triple, graph)) => {
                         component.statement(&triple, graph.as_deref());
                     }
+                    Some(Fact::Graph(name)) => component.graph(name),
                     None => {}
                 }
             }
@@ -237,6 +255,7 @@ impl Labels {
                 let key = RankKey {
                     content: placed.content,
                     component: canonical.digest,
+                    first: canonical.first.clone(),
                     group,
                     position: placed.position,
                 };
@@ -244,7 +263,8 @@ impl Labels {
                     content: placed.content,
                     node: NodeDigest::of(&placed.node),
                 };
-                let bytes = size_of::<RankKey>() + size_of::<RankRow>();
+                let first = canonical.first.as_ref().map_or(0, SourceLabel::bytes);
+                let bytes = size_of::<RankKey>() + first + size_of::<RankRow>();
                 ranked.push(key, row, bytes).await?;
             }
         }
