@@ -61,19 +61,27 @@ pub(super) struct Line {
 }
 
 impl Line {
-    pub(super) fn of(triple: &Triple, numbers: &mut NodeNumbers) -> Self {
+    /// A statement in the graph with this name, or in the default graph.
+    pub(super) fn of(triple: &Triple, graph: Option<&Subject>, numbers: &mut NodeNumbers) -> Self {
         let mut builder = Builder::new(numbers);
         builder.triple(triple, "");
+        if let Some(graph) = graph {
+            builder.text(" ");
+            builder.subject(graph, "g");
+        }
         builder.finish(triple)
     }
 
-    #[cfg(test)]
-    pub(super) fn in_graph(triple: &Triple, graph: &Subject, numbers: &mut NodeNumbers) -> Self {
-        let mut builder = Builder::new(numbers);
-        builder.triple(triple, "");
-        builder.text(" ");
-        builder.subject(graph, "g");
-        builder.finish(triple)
+    /// Says that there is a graph with this name, and nothing in it.
+    pub(super) fn of_empty_graph(node: NodeIndex) -> Self {
+        Self {
+            parts: vec![Part::Text("GRAPH ".to_owned()), Part::Node(node)],
+            predicate: String::new(),
+            mentions: vec![Mention {
+                node,
+                position: "g".to_owned(),
+            }],
+        }
     }
 
     /// The line, with `name` for each blank node.
@@ -109,7 +117,13 @@ impl Line {
         }
     }
 
-    /// The blank nodes in the object.
+    /// The graph, if a blank node is its name.
+    pub(super) fn graph(&self) -> Option<NodeIndex> {
+        let last = self.mentions.last()?;
+        (last.position == "g").then_some(last.node)
+    }
+
+    /// The blank nodes in the object, and the graph.
     pub(super) fn objects(&self) -> impl Iterator<Item = NodeIndex> {
         let in_object = self.mentions.iter().filter(|it| it.position != "s");
         in_object.map(|mention| mention.node)

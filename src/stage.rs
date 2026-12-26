@@ -2,11 +2,11 @@
 
 use {
     crate::{
-        Budget, Comment, CommentPlace, DocumentOrder, OrderedGraph, OrderingError, OrderingLimits,
-        UnorderedTerm,
+        Budget, Comment, CommentPlace, DocumentOrder, GraphPlace, OrderedGraph, OrderingError,
+        OrderingLimits, UnorderedTerm,
         boxed::Boxed,
         comment::PlacedComment,
-        entry::Entry,
+        entry::{Entry, InGraph, Item, name_of},
         headers::Headers,
         labels::{LabelScope, Mentions, Relabelling},
         placing::Placing,
@@ -14,12 +14,15 @@ use {
         row::{PlacedRow, ReferencePlace, ReferenceRow, Referrer, Retained, StatementKey},
         session::{Sorted, Sorting},
     },
-    rdf_structural_model::{BlankNodeId, MAX_TRIPLE_TERM_DEPTH, NestingDepth, Term, Triple},
+    rdf_structural_model::{
+        BlankNodeId, GraphName, MAX_TRIPLE_TERM_DEPTH, NestingDepth, Quad, Subject, Term, Triple,
+    },
     sort_governor::SorterHandle,
 };
 
 /// Takes the statements of one graph in any order, repeated ones included,
-/// and returns them as an [`OrderedGraph`].
+/// and returns them as an [`OrderedGraph`]. With [`Self::open_dataset`] it
+/// takes those of several graphs.
 pub struct OrderingStage {
     sorter: SorterHandle,
     order: DocumentOrder,
@@ -27,11 +30,12 @@ pub struct OrderingStage {
     statements: Sorting<StatementKey, Entry>,
     references: Sorting<ReferenceRow, ReferenceRow>,
     headers: Headers,
+    is_dataset: bool,
 }
 
 impl OrderingStage {
-    /// Open a stage whose sorts are admitted, budgeted and spilled by
-    /// `sorter`.
+    /// Open a stage for one graph, whose sorts are admitted, budgeted and
+    /// spilled by `sorter`.
     ///
     /// # Errors
     ///
@@ -48,10 +52,27 @@ impl OrderingStage {
             sorter,
             order,
             limits,
+            is_dataset: false,
         })
     }
 
-    /// Add a statement. Its blank nodes are the same as those of earlier
+    /// Open a stage for a dataset, in form 1: a default graph and any number
+    /// of named graphs. A blank node that is used in several graphs, or that
+    /// is the name of one, is the same everywhere and has a label.
+    ///
+    /// # Errors
+    ///
+    /// [`OrderingError::Sort`] when the sorter has stopped.
+    pub async fn open_dataset(
+        sorter: SorterHandle,
+        limits: OrderingLimits,
+    ) -> Result<Self, OrderingError> {
+        let mut stage = Self::open(sorter, DocumentOrder::Form1, limits).await?;
+        stage.is_dataset = true;
+        Ok(stage)
+    }
+
+    /// Add a statement of the default graph. Its blank nodes are the same as those of earlier
     /// statements with the same scope and label.
     ///
     /// # Errors
@@ -62,6 +83,82 @@ impl OrderingStage {
     /// crate uses itself, and [`Budget::TripleDepth`]. And the errors of the sorts. The stage cannot go on
     /// after an error.
     pub async fn insert(&mut self, triple: Triple) -> Result<(), OrderingError> {
+        self.insert_in(None, triple).await
+    }
+
+    /// Add a statement of any graph.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::insert`], and [`OrderingError::NamedGraph`] if the stage is
+    /// for one graph and this is not the default graph.
+    pub async fn insert_quad(&mut self, quad: Quad) -> Result<(), OrderingError> {
+        let (triple, graph) = quad.into_parts();
+        let graph = self.graph(graph)?;
+        self.insert_in(graph, triple).await
+    }
+
+    /// Say that there is a graph, which may have no statements. The default
+    /// graph is always there.
+    ///
+    /// # Errors
+    ///
+    /// [`OrderingError::NamedGraph`] if the stage is for one graph,
+    /// [`OrderingError::ReservedScope`] for the name, and the errors of the
+    /// sorts.
+    pub async fn declare_graph(&mut self, graph: GraphName) -> Result<(), OrderingError> {
+        let graph = self.graph(graph)?;
+        self.declare(&graph).await?;
+        match graph {
+            Some(_) => {
+                self.push(Entry {
+                    graph,
+                    item: Item::Graph,
+                })
+                .await
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Say that the name of a graph is a blank node, if it is.
+    async fn declare(&mut self, graph: &InGraph) -> Result<(), OrderingError> {
+        if let Some(Subject::BlankNode(node)) = graph.as_deref() {
+            self.reference(node.clone(), ReferencePlace::Name(None))
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn graph(&self, graph: GraphName) -> Result<InGraph, OrderingError> {
+        let Some(name) = name_of(graph).map(Box::new) else {
+            return Ok(None);
+        };
+        if !self.is_dataset {
+            return Err(OrderingError::NamedGraph { name });
+        }
+        Self::check_scopes(&*name)?;
+        Ok(Some(name))
+    }
+
+    /// Say in which graph the blank nodes of a statement are, and what is in
+    /// a graph whose name is a blank node.
+    async fn locate(&mut self, graph: &InGraph, triple: &Triple) -> Result<(), OrderingError> {
+        // bounded: by the terms of one statement.
+        let mut nodes = Vec::new();
+        triple.each_node(&mut |node| nodes.push(node.clone()));
+        for node in nodes {
+            self.reference(node, ReferencePlace::Graph(graph.clone()))
+                .await?;
+        }
+        if let Some(Subject::BlankNode(name)) = graph.as_deref() {
+            let place = ReferencePlace::Name(Some(triple.subject().clone()));
+            self.reference(name.clone(), place).await?;
+        }
+        Ok(())
+    }
+
+    async fn insert_in(&mut self, graph: InGraph, triple: Triple) -> Result<(), OrderingError> {
         match self.order {
             DocumentOrder::RdfToolkit => {
                 if let Some(term) = UnorderedTerm::of(triple.object()) {
@@ -72,6 +169,9 @@ impl OrderingStage {
                 Self::check_depth(&triple)?;
                 Self::check_scopes(&triple)?;
             }
+        }
+        if self.is_dataset {
+            self.locate(&graph, &triple).await?;
         }
         match triple.object() {
             Term::BlankNode(node) => {
@@ -90,17 +190,18 @@ impl OrderingStage {
                     self.reference(node, place).await?;
                 }
             }
-            Term::Iri(kind) => self.headers.observe(&triple, kind)?,
+            Term::Iri(kind) => self.headers.observe(&graph, &triple, kind)?,
             Term::Literal(_) => {}
             Term::Extension(never) => match *never {},
         }
-        self.push(Entry::Statement(triple)).await
+        let item = Item::Statement(triple);
+        self.push(Entry { graph, item }).await
     }
 
-    /// Add a comment, which the [`SubjectTree`](crate::SubjectTree) returns
+    /// Add a comment in the default graph, which the [`SubjectTree`](crate::SubjectTree) returns
     /// at the same `place`. It makes no difference to the order of the
     /// statements or to the labels of the blank nodes. No two comments of one
-    /// graph may start at the same position.
+    /// stage may start at the same position.
     ///
     /// # Errors
     ///
@@ -111,12 +212,53 @@ impl OrderingStage {
         place: CommentPlace,
         comment: Comment,
     ) -> Result<(), OrderingError> {
+        self.comment_in(GraphName::Default, place, comment).await
+    }
+
+    /// Add a comment in any graph, as [`Self::comment`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::comment`], and [`OrderingError::NamedGraph`] if the stage is
+    /// for one graph and this is not the default graph.
+    pub async fn comment_in(
+        &mut self,
+        graph: GraphName,
+        place: CommentPlace,
+        comment: Comment,
+    ) -> Result<(), OrderingError> {
+        let graph = self.graph(graph)?;
         if let CommentPlace::Value(triple) | CommentPlace::ValueLine(triple) = &place {
             Self::check_depth(triple)?;
         }
         Self::check_scopes(&place)?;
         let comment = Box::new(PlacedComment { place, comment });
-        self.push(Entry::Comment(comment)).await
+        let item = Item::Comment(comment);
+        self.push(Entry { graph, item }).await
+    }
+
+    /// Add a comment on the graph called `name`, which the
+    /// [`GraphBlock`](crate::GraphBlock) of that graph returns. The graph is
+    /// declared with it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::declare_graph`].
+    pub async fn graph_comment(
+        &mut self,
+        name: Subject,
+        place: GraphPlace,
+        comment: Comment,
+    ) -> Result<(), OrderingError> {
+        let graph = match name {
+            Subject::Iri(iri) => GraphName::Iri(iri),
+            Subject::BlankNode(node) => GraphName::BlankNode(node),
+            Subject::Extension(never) => match never {},
+        };
+        let graph = self.graph(graph)?;
+        self.declare(&graph).await?;
+        let item = Item::GraphComment(place, Box::new(comment));
+        self.push(Entry { graph, item }).await
     }
 
     async fn push(&mut self, entry: Entry) -> Result<(), OrderingError> {
@@ -180,6 +322,7 @@ impl OrderingStage {
             statements,
             references,
             headers,
+            is_dataset: _,
         } = self;
         let references = Boxed::make(|| references.finish()).await?;
         let referrers = Boxed::make(|| Referrers::resolve(&sorter, order, references)).await?;
@@ -193,7 +336,7 @@ impl OrderingStage {
         let placed =
             Boxed::make(|| Self::place(&sorter, limits, &headers, statements, found)).await?;
         let ontology = headers.into_first();
-        Boxed::make(|| OrderedGraph::open(sorter, order, limits, ontology, placed)).await
+        Ok(OrderedGraph::open(sorter, order, limits, ontology, placed))
     }
 
     /// Sort every statement under the top-level subject it belongs to.

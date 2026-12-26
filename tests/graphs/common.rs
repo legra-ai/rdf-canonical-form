@@ -138,7 +138,7 @@ impl Graph {
         Iri::parse_owned(text.to_owned()).unwrap()
     }
 
-    fn term(text: &str) -> Term {
+    pub fn term(text: &str) -> Term {
         if let Some(label) = text.strip_prefix("_:") {
             let scope = Self::iri("urn:scope");
             let node = BlankNodeId::try_new(scope, label.to_owned());
@@ -217,7 +217,18 @@ impl Stage {
 
     /// One line per statement, nested nodes indented.
     pub async fn order(&self, graph: &Graph) -> Result<String, OrderingError> {
-        let mut graph = self.graph(graph).await?;
+        Self::subjects(&mut self.graph(graph).await?).await
+    }
+
+    /// A stage for a dataset.
+    pub async fn dataset(&self) -> OrderingStage {
+        OrderingStage::open_dataset(self.sorter.clone(), self.limits)
+            .await
+            .unwrap()
+    }
+
+    /// As [`Self::order`], for the current graph.
+    pub async fn subjects(graph: &mut OrderedGraph) -> Result<String, OrderingError> {
         let mut text = String::new();
         while let Some(tree) = graph.next_subject().await? {
             match tree.subject(tree.top()) {

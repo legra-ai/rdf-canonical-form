@@ -13,7 +13,8 @@ pub(super) type Hash = [u8; 32];
 
 /// The digest of each blank node: a hash of the statements about it, in which
 /// a blank node that it refers to is represented by its own digest. What
-/// refers to a node makes no difference.
+/// refers to a node makes no difference. A blank node that is the name of a
+/// graph also says what the graph says.
 ///
 /// Blank nodes that refer to each other in a cycle start out equal and are
 /// told apart round by round, until a round finds no new difference. Two nodes
@@ -23,6 +24,9 @@ pub(super) struct ContentDigests<'a> {
     /// The lines about each blank node.
     // bounded: by the byte limit of one component, as the lines are.
     about: Vec<Vec<usize>>,
+    /// The lines in the graph with the name of each blank node.
+    // bounded: as `about`.
+    inside: Vec<Vec<usize>>,
     digests: Vec<Hash>,
     work: &'a mut Work,
 }
@@ -34,15 +38,20 @@ impl<'a> ContentDigests<'a> {
         work: &'a mut Work,
     ) -> Result<Vec<Hash>, Exhausted> {
         let mut about = vec![Vec::new(); nodes];
+        let mut inside = vec![Vec::new(); nodes];
         for (at, line) in lines.iter().enumerate() {
             if let Some(subject) = line.subject() {
                 about[subject].push(at);
             }
+            if let Some(graph) = line.graph() {
+                inside[graph].push(at);
+            }
         }
-        let groups = Cycles::find(lines, &about);
+        let groups = Cycles::find(lines, &about, &inside);
         let mut this = Self {
             lines,
             about,
+            inside,
             digests: vec![[0; 32]; nodes],
             work,
         };
@@ -87,6 +96,16 @@ impl<'a> ContentDigests<'a> {
                 })
             })
             .collect();
+        lines.extend(self.inside[node].iter().map(|at| {
+            self.lines[*at].render(|other, line| {
+                if other == node {
+                    line.push('g');
+                    return;
+                }
+                line.push(if members.contains(&other) { 'm' } else { 'n' });
+                Self::hex(&self.digests[other], line);
+            })
+        }));
         lines.sort_unstable();
         let text = lines.concat();
         self.work.charge(text.len() + 64)?;
@@ -117,10 +136,15 @@ struct Cycles {
 impl Cycles {
     /// Every node is in one group, and a group comes after those that it
     /// refers to.
-    fn find(lines: &[Line], about: &[Vec<usize>]) -> Vec<Vec<NodeIndex>> {
+    fn find(lines: &[Line], about: &[Vec<usize>], inside: &[Vec<usize>]) -> Vec<Vec<NodeIndex>> {
         let next = about
             .iter()
-            .map(|about| about.iter().flat_map(|at| lines[*at].objects()).collect())
+            .zip(inside)
+            .map(|(about, inside)| {
+                let objects = about.iter().flat_map(|at| lines[*at].objects());
+                let mentions = inside.iter().flat_map(|at| lines[*at].mentions());
+                objects.chain(mentions.map(|it| it.node)).collect()
+            })
             .collect();
         let nodes = about.len();
         let mut this = Self {

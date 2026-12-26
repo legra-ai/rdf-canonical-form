@@ -1,14 +1,15 @@
 //! [`Rdfc10`] — the identifiers of RDF Dataset Canonicalization.
 //!
 //! An implementation of [RDFC-1.0](https://www.w3.org/TR/rdf-canon/) with
-//! SHA-256, extended to blank nodes in triple terms. It takes the statements of
+//! SHA-256, extended to blank nodes in triple terms and to statements with three
+//! blank nodes or more. It takes the statements of
 //! one group of connected blank nodes, and stops when it has done too much
 //! work: some graphs take time that grows with the factorial of their size.
 
 use {
     super::{
         explore::Exploration,
-        line::{Line, NodeIndex},
+        line::{Line, Mention, NodeIndex},
         work::{Exhausted, Work},
     },
     sha2::{Digest as _, Sha256},
@@ -145,13 +146,19 @@ impl<'a> Rdfc10<'a> {
         self.hash(&lines.concat())
     }
 
+    /// The hash of a blank node that `line` mentions together with `node`.
     pub(super) fn hash_related(
         &mut self,
-        related: NodeIndex,
+        node: NodeIndex,
+        mention: &Mention,
         line: &Line,
         issuer: &Issuer,
-        position: &str,
     ) -> Result<String, Exhausted> {
+        let Mention {
+            node: related,
+            position,
+        } = mention;
+        let related = *related;
         let mut input = position.to_owned();
         if position != "g" {
             input.push_str(line.predicate());
@@ -159,6 +166,15 @@ impl<'a> Rdfc10<'a> {
         if position.len() > 1 {
             // In a triple term: all that the statement says.
             input.push_str(&line.render(|_, _| {}));
+        }
+        if line.mentions().len() > 2 {
+            // RDFC-1.0 does not say where `node` itself stands. That follows
+            // from the position of the other one, unless there are three.
+            // Then two nodes that differ could have one hash.
+            for own in line.mentions().iter().filter(|it| it.node == node) {
+                input.push('@');
+                input.push_str(&own.position);
+            }
         }
         let known = self.canonical.get(related).or_else(|| issuer.get(related));
         match known {

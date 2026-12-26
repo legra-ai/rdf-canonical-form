@@ -51,6 +51,12 @@ pub enum OrderingError {
         /// The text of the IRI and of the literal.
         text: String,
     },
+    /// A statement is in a named graph, and the stage is for one graph.
+    #[error("the graph {} is not the default graph", Named(.name))]
+    NamedGraph {
+        /// The name of the graph.
+        name: Box<Subject>,
+    },
     /// A term of RDF 1.2 that has no place in the order.
     #[error(
         "{} <{property}> has a {term} as value, which has no place in the \
