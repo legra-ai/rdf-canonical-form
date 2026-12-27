@@ -7,10 +7,10 @@ use {
     std::num::NonZeroUsize,
 };
 
-/// Less than the smallest main thread has, the 1 MiB of Windows. In a debug
-/// build even two statements need more than half of this, for the frames of the
+/// Less than half of the smallest main thread, the 1 MiB of Windows: the
+/// caller needs stack too. A debug build needs most of it for the frames of the
 /// asynchronous functions.
-const STACK: usize = if cfg!(debug_assertions) { 768 } else { 192 } * 1024;
+const STACK: usize = if cfg!(debug_assertions) { 448 } else { 192 } * 1024;
 
 /// Order `graph` on a thread with a stack of [`STACK`] bytes.
 fn order_on_a_small_stack(graph: Graph, is_form_1: bool) -> Result<String, OrderingError> {
