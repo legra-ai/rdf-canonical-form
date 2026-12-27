@@ -29,7 +29,8 @@ pub(super) type Digests = ([u8; 32], [u8; 32]);
 
 /// The terms for the nodes, made once because parsing takes long.
 pub(super) struct Names {
-    properties: Vec<Iri<String>>,
+    /// Each with a note. Number 3 is number 0 with a note.
+    properties: Vec<(Iri<String>, &'static str)>,
     nodes: Vec<BlankNodeId<String>>,
     helpers: Vec<BlankNodeId<String>>,
 }
@@ -42,7 +43,14 @@ impl Names {
             (0..12).map(node).collect()
         };
         Self {
-            properties: (0..3).map(|n| iri(format!("urn:p{n}"))).collect(),
+            properties: [
+                ("urn:p0", ""),
+                ("urn:p1", ""),
+                ("urn:p2", ""),
+                ("urn:p0", "x"),
+            ]
+            .map(|(property, note)| (iri(property.to_owned()), note))
+            .to_vec(),
             nodes: nodes(iri("urn:scope".to_owned())),
             helpers: nodes(LabelScope::helpers()),
         }
@@ -144,13 +152,14 @@ impl Small {
             }
         }
         for (subject, property, object, graph) in &self.edges {
+            let (property, note) = &names.properties[*property];
             let triple = Triple::new(
                 Subject::BlankNode(blank(*subject)),
-                names.properties[*property].clone(),
+                property.clone(),
                 Term::BlankNode(blank(*object)),
             );
             let graph = graph.map(|graph| Subject::BlankNode(blank(graph)));
-            component.statement(&triple, graph.as_ref());
+            component.statement(&triple, graph.as_ref(), (*note).to_owned());
         }
         component
     }

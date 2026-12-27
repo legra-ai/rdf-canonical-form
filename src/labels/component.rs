@@ -76,6 +76,9 @@ pub(super) struct Places {
     /// The digest of what each blank node says.
     // bounded: these too by the byte limit of one component.
     pub(super) contents: Vec<Hash>,
+    /// The same without notes, if there are any. A label shows this, and the
+    /// order goes by all that the node says.
+    labels: Option<Vec<Hash>>,
     /// If the contents do not tell all apart that they should.
     pub(super) apart: Option<Vec<Hash>>,
     /// The place of each blank node. If `apart` is there, only of those that
@@ -97,8 +100,9 @@ pub(super) struct Canonical {
     pub(super) apart: Hash,
     /// Tells two components apart that say the same. This does depend on the
     /// source, but a component with the same `digest` and `apart` has the same
-    /// lines, and swapping the two is an automorphism of the graph: only comments can show which is which, and they stay with their
-    /// node when the document is read again.
+    /// lines, and swapping the two is an automorphism of the graph. Only
+    /// comments can show which is which, and they stay with their node when the
+    /// document is read again.
     pub(super) first: Option<SourceLabel>,
     pub(super) nodes: Vec<Placed>,
 }
@@ -179,7 +183,7 @@ impl Component {
     /// - The roots and each generation in [`Family::positions`].
     /// - [`Canonical::first`], for two components.
     ///
-    /// Each says why the rule holds there. `small_graphs.rs` tests it on all small
+    /// Each says why the rule holds there. The folder `small_graphs` tests it on all small
     /// graphs.
     pub(super) fn places(mut self, work: &mut Work) -> Result<Places, Exhausted> {
         self.number();
@@ -206,9 +210,6 @@ impl Component {
             let contents = ContentDigests::find(&lines, count, work)?;
             (lines, None, contents)
         };
-        // A label shows what the node says without the notes. The order goes by
-        // all of it.
-        let labels = labels.as_ref().unwrap_or(&contents);
         // bounded: one entry per blank node of the component.
         let mut nodes: Vec<_> = self
             .labelled
@@ -247,6 +248,7 @@ impl Component {
         Ok(Places {
             lines,
             contents,
+            labels,
             apart,
             positions,
             is_distinct,
@@ -274,6 +276,7 @@ impl Places {
         let Self {
             lines,
             contents,
+            labels,
             apart,
             positions,
             is_distinct,
@@ -297,6 +300,7 @@ impl Places {
             })?,
             None => digest,
         };
+        let labels = labels.as_ref().unwrap_or(&contents);
         let nodes = nodes
             .into_iter()
             .map(|(number, node)| Placed {

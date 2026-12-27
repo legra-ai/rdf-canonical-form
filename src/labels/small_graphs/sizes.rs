@@ -9,7 +9,8 @@ use {
 /// All graphs of some size.
 struct Sizes {
     nodes: usize,
-    properties: usize,
+    /// Which of [`Names::properties`].
+    properties: &'static [usize],
     statements: usize,
     has_graphs: bool,
     has_helpers: bool,
@@ -20,10 +21,10 @@ impl Sizes {
         let graphs = if self.has_graphs { nodes } else { 0 };
         let mut edges = Vec::new();
         for subject in 0..nodes {
-            for property in 0..self.properties {
+            for property in self.properties {
                 for object in 0..nodes {
                     let graphs = (0..graphs).map(Some).chain([None]);
-                    edges.extend(graphs.map(|graph| (subject, property, object, graph)));
+                    edges.extend(graphs.map(|graph| (subject, *property, object, graph)));
                 }
             }
         }
@@ -71,7 +72,8 @@ impl Sizes {
         }
     }
 
-    fn check(&self, which: LabelledNodes) {
+    /// Check all graphs. The result is a hash of all their digests.
+    fn check(&self, which: LabelledNodes) -> String {
         let names = Names::new();
         let mut seen = BTreeMap::new();
         self.each(|graph, orders| {
@@ -85,12 +87,17 @@ impl Sizes {
         });
         assert!(seen.len() > 100);
         println!("{} graphs", seen.len());
+        let mut all = blake3::Hasher::new();
+        for (digest, apart) in seen.keys() {
+            all.update(digest).update(apart);
+        }
+        all.finalize().to_hex()[..16].to_owned()
     }
 }
 
 const PLAIN: Sizes = Sizes {
     nodes: 4,
-    properties: 2,
+    properties: &[0, 1],
     statements: 4,
     has_graphs: false,
     has_helpers: false,
@@ -98,34 +105,45 @@ const PLAIN: Sizes = Sizes {
 
 #[test]
 fn nodes_with_labels() {
-    PLAIN.check(LabelledNodes::All);
+    // A change of these digests can change the labels in every document.
+    assert_eq!(PLAIN.check(LabelledNodes::All), "c8444ee2cac0dd51");
 }
 
 #[test]
 fn shared_nodes_with_labels() {
-    PLAIN.check(LabelledNodes::Shared);
+    assert_eq!(PLAIN.check(LabelledNodes::Shared), "52f8c67a08fe9f9b");
 }
 
 #[test]
 fn nodes_and_helpers() {
     let sizes = Sizes {
         nodes: 4,
-        properties: 2,
+        properties: &[0, 1],
         statements: 3,
         has_graphs: false,
         has_helpers: true,
     };
-    sizes.check(LabelledNodes::All);
+    assert_eq!(sizes.check(LabelledNodes::All), "9cfa5872ace5dcbe");
 }
 
 #[test]
 fn nodes_that_name_graphs() {
     let sizes = Sizes {
         nodes: 4,
-        properties: 1,
+        properties: &[0],
         statements: 3,
         has_graphs: true,
         has_helpers: false,
+    };
+    assert_eq!(sizes.check(LabelledNodes::All), "f4fb7b075e9dee23");
+}
+
+/// The notes `x` and none on statements with one property.
+#[test]
+fn statements_with_notes() {
+    let sizes = Sizes {
+        properties: &[0, 3],
+        ..PLAIN
     };
     sizes.check(LabelledNodes::All);
 }
@@ -142,9 +160,10 @@ fn larger_graphs() {
         has_helpers,
     };
     std::thread::scope(|scope| {
-        scope.spawn(|| sizes(5, 1, 6, false, false).check(LabelledNodes::All));
-        scope.spawn(|| sizes(5, 1, 6, false, false).check(LabelledNodes::Shared));
-        scope.spawn(|| sizes(5, 1, 5, false, true).check(LabelledNodes::All));
-        scope.spawn(|| sizes(4, 1, 4, true, false).check(LabelledNodes::All));
+        scope.spawn(|| sizes(5, &[0], 6, false, false).check(LabelledNodes::All));
+        scope.spawn(|| sizes(5, &[0], 6, false, false).check(LabelledNodes::Shared));
+        scope.spawn(|| sizes(5, &[0], 5, false, true).check(LabelledNodes::All));
+        scope.spawn(|| sizes(4, &[0], 4, true, false).check(LabelledNodes::All));
+        scope.spawn(|| sizes(4, &[0, 1, 3], 4, false, false).check(LabelledNodes::All));
     });
 }
