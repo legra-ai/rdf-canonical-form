@@ -83,22 +83,37 @@ impl BlankNodeLabels {
     /// [`Budget::TripleDepth`](crate::Budget::TripleDepth), and the errors of
     /// the sorts.
     pub async fn insert(&mut self, quad: &Quad) -> Result<(), OrderingError> {
+        self.insert_noted(quad, "").await
+    }
+
+    /// Add a statement that can come in several forms, and say with `note`
+    /// which one this is. In all forms it counts as the same statement for the
+    /// first part of a label. If two blank nodes have that in common, the notes
+    /// can tell them apart. An empty note is the same as [`Self::insert`].
+    ///
+    /// # Errors
+    ///
+    /// As those of [`Self::insert`].
+    pub async fn insert_noted(&mut self, quad: &Quad, note: &str) -> Result<(), OrderingError> {
         OrderingStage::check_depth(quad.triple())?;
         let graph = name_of(quad.graph().clone()).map(Box::new);
         // bounded: by the terms of one statement.
         let mut nodes = Vec::new();
-        quad.triple().each_node(&mut |node| nodes.push(node));
+        quad.triple().each_node(&mut |blank| nodes.push(blank));
         if let Some(graph) = &graph {
-            graph.each_node(&mut |node| nodes.push(node));
+            graph.each_node(&mut |blank| nodes.push(blank));
         }
-        for node in nodes.into_iter().filter(|it| !LabelScope::has_helper(it)) {
-            let digest = NodeDigest::of(node);
-            let node = node.clone();
-            let bytes = 2 * size_of::<NodeDigest>() + node.retained_bytes();
-            let row = NodeRow { digest, node };
+        for blank in nodes.into_iter().filter(|it| !LabelScope::has_helper(it)) {
+            let digest = NodeDigest::of(blank);
+            let blank = blank.clone();
+            let bytes = 2 * size_of::<NodeDigest>() + blank.retained_bytes();
+            let row = NodeRow {
+                digest,
+                node: blank,
+            };
             self.nodes.push(digest, row, bytes).await?;
         }
-        self.labels.statement(quad.triple(), &graph).await
+        self.labels.statement(quad.triple(), &graph, note).await
     }
 
     /// Find the labels.

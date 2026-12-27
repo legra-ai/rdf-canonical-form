@@ -105,6 +105,11 @@ Such data often needs a blank node for each of its facts, which is not in the
 data. Give it the scope of `BlankNodeLabels::helper_scope`: it gets no label,
 and is not returned.
 
+A statement can also have several forms in the data, such as one with a remark
+and one without. `insert_noted` takes a note that says which form it is. The
+notes only decide between blank nodes that say the same without them, so they
+change no more than the number either.
+
 # The order of rdf-toolkit
 
 The order is that of the EDM Council's

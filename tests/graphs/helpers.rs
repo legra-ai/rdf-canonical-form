@@ -4,7 +4,7 @@ use {
     super::{
         common::{Graph, Random},
         datasets::Dataset,
-        labels::{renamed, with_labels},
+        labels::{renamed, with_labels, with_noted_labels},
     },
     proptest::prelude::*,
     rdf_canonical_form::{BlankNodeLabels, OrderingLimits},
@@ -134,7 +134,11 @@ impl Facts {
 }
 
 /// Statements in which some blank nodes are helpers.
-struct Helped(Dataset);
+struct Helped {
+    dataset: Dataset,
+    /// The names `urn:g` and `urn:h` of graphs are notes.
+    has_notes: bool,
+}
 
 impl Helped {
     /// Every node whose label starts with one of `helpers` becomes a helper.
@@ -147,7 +151,10 @@ impl Helped {
                 node.clone()
             }
         });
-        Self(dataset)
+        Self {
+            dataset,
+            has_notes: false,
+        }
     }
 
     fn parse(statements: &[(&str, &str, &str)]) -> Self {
@@ -173,9 +180,42 @@ impl Helped {
         Self::new(dataset, &helpers)
     }
 
+    /// The same, with some statements that have notes, or come in two forms.
+    fn random_with_notes(random: &mut Random) -> Self {
+        let mut this = Self::random(random);
+        this.has_notes = true;
+        let forms = this.dataset.quads.iter().flat_map(|quad| {
+            let noted = |name| Quad::new(quad.triple().clone(), Dataset::name(name));
+            match random.below(6) {
+                0 => vec![noted("urn:g")],
+                1 => vec![noted("urn:h")],
+                2 => vec![quad.clone(), noted("urn:g")],
+                3 => vec![noted("urn:g"), noted("urn:h")],
+                _ => vec![quad.clone()],
+            }
+        });
+        this.dataset.quads = forms.collect();
+        this
+    }
+
+    fn note(graph: &GraphName) -> Option<&str> {
+        match graph {
+            GraphName::Iri(iri) => Some(iri.as_str()),
+            _ => None,
+        }
+    }
+
+    async fn labels(&self, quads: &[Quad]) -> Vec<Quad> {
+        if self.has_notes {
+            with_noted_labels(quads, Self::note).await.0
+        } else {
+            with_labels(quads).await.0
+        }
+    }
+
     /// The statements with their labels, whatever the names of the helpers.
     async fn labelled(&self) -> (Vec<Quad>, Vec<u64>) {
-        let (quads, _) = with_labels(&self.0.quads).await;
+        let quads = self.labels(&self.dataset.quads).await;
         let shape = Self::shape(&quads);
         (quads, shape)
     }
@@ -244,11 +284,19 @@ impl Helped {
     async fn check(&self, random: &mut Random) {
         let (quads, expected) = self.labelled().await;
         for _ in 0..4 {
-            let shuffled = Self(self.0.shuffled(random));
-            assert_eq!(shuffled.labelled().await.1, expected, "{:#?}", self.0.quads);
+            let shuffled = Self {
+                dataset: self.dataset.shuffled(random),
+                ..*self
+            };
+            assert_eq!(
+                shuffled.labelled().await.1,
+                expected,
+                "{:#?}",
+                self.dataset.quads
+            );
         }
         // The labels are there already, and stay.
-        let (again, _) = with_labels(&quads).await;
+        let again = self.labels(&quads).await;
         assert_eq!(again, quads);
     }
 }
@@ -321,5 +369,36 @@ proptest! {
         let helped = Helped::random(random);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(helped.check(random));
+    }
+
+    /// Notes tell nodes apart, and change nothing but the number.
+    #[test]
+    fn statements_can_have_notes(seed: u64) {
+        let random = &mut Random::new(seed);
+        let helped = Helped::random_with_notes(random);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            helped.check(random).await;
+            let first_parts = |quads: Vec<Quad>| {
+                let quads = quads.into_iter().map(|quad| {
+                    let quad = quad.into_parts().0;
+                    let quad = Quad::new(quad, GraphName::Default);
+                    let quad = renamed(&[quad], &mut |node| {
+                        let (first, _) = node.label().split_once('-').unwrap_or((node.label(), ""));
+                        BlankNodeId::try_new(node.scope().clone(), first.to_owned()).unwrap()
+                    });
+                    format!("{quad:?}")
+                });
+                quads.collect::<BTreeSet<_>>()
+            };
+            let plain = helped.dataset.quads.iter();
+            let plain = plain.map(|quad| Quad::new(quad.triple().clone(), GraphName::Default));
+            let plain: Vec<_> = plain.collect();
+            let noted = helped.labels(&helped.dataset.quads).await;
+            let (plain, _) = with_labels(&plain).await;
+            if helped.dataset.quads.iter().all(|it| !matches!(it.graph(), GraphName::BlankNode(_))) {
+                assert_eq!(first_parts(noted), first_parts(plain));
+            }
+        });
     }
 }

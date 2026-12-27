@@ -46,6 +46,17 @@ impl StatementDigest {
         Self(*hasher.0.finalize().as_bytes())
     }
 
+    /// Of the same statement with a note. Without one it stays as it is.
+    pub(crate) fn with_note(self, note: &str) -> Self {
+        if note.is_empty() {
+            return self;
+        }
+        let mut hasher = Preimage::default();
+        hasher.0.update(&[9]).update(&self.0);
+        hasher.part(9, note);
+        Self(*hasher.0.finalize().as_bytes())
+    }
+
     /// Of a graph itself.
     pub(crate) fn of_graph(name: &Subject) -> Self {
         let mut hasher = Preimage::default();

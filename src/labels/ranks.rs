@@ -59,8 +59,12 @@ impl Ranks {
     /// is in `said`, and is the same on both ways.
     ///
     /// If the source has the labels from here, they must decide for the way that
-    /// gave them. The labelled nodes on it have their numbers in its order. What
-    /// is nested in another node may have a number from a later place on it, so
+    /// gave them. Among nodes with equal content, the labels are in the order of
+    /// that way. At each place, the two ways have nodes with equal content. So
+    /// where they differ first, the way that gave the labels has the lower one:
+    /// all lower ones of that content are at places before it, on both ways.
+    ///
+    /// What is nested in another node may have its label from a later place, so
     /// that decides only if all labelled nodes on the two ways are the same.
     pub(super) fn compare(&self, left: &[NodeIndex], right: &[NodeIndex]) -> Ordering {
         let by_said = self.said_on(left).cmp(self.said_on(right));

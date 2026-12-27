@@ -27,11 +27,25 @@ fn sorter() -> SorterHandle {
 /// The quads with the labels that [`BlankNodeLabels`] returns, and how many it
 /// returned.
 pub async fn with_labels(quads: &[Quad]) -> (Vec<Quad>, usize) {
+    with_noted_labels(quads, |_| None).await
+}
+
+/// The same, with notes. A quad for which `note` has a text is a statement in
+/// the default graph with that note.
+pub async fn with_noted_labels(
+    quads: &[Quad],
+    note: impl Fn(&GraphName) -> Option<&str>,
+) -> (Vec<Quad>, usize) {
     let mut stage = BlankNodeLabels::open(&sorter(), OrderingLimits::default())
         .await
         .unwrap();
     for quad in quads {
-        stage.insert(quad).await.unwrap();
+        if let Some(note) = note(quad.graph()) {
+            let quad = Quad::new(quad.triple().clone(), GraphName::Default);
+            stage.insert_noted(&quad, note).await.unwrap();
+        } else {
+            stage.insert(quad).await.unwrap();
+        }
     }
     let mut labelled = stage.finish().await.unwrap();
     let mut labels = BTreeMap::new();
