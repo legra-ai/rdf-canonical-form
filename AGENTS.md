@@ -26,6 +26,11 @@ migrations or compatibility paths for hypothetical consumers.
 - The labels of form 1 must not depend on the source: the property tests in
   `tests/graphs/form1.rs` shuffle and rename. `src/labels/rdfc_tests.rs` runs
   the W3C tests of RDFC-1.0.
+- The source may decide between two orders of blank nodes only if an
+  automorphism swaps them. `Component::places` has the list of the places where
+  it can. `src/labels/small_graphs` tests this on all small graphs, under all
+  names. After an error in the labels, add the smallest graph that shows it to
+  `SMALLEST` in `guided.rs`.
 - After a change to the labels, run the workflow *Random cases* on the branch:
   `gh workflow run random-cases.yml --ref <branch>`. It runs the random tests
   with 100,000 cases each, and also runs once a week.

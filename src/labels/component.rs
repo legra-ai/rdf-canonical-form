@@ -68,6 +68,24 @@ pub(super) struct Placed {
     pub(super) position: u64,
 }
 
+/// The order that was found for the blank nodes of a component.
+pub(super) struct Places {
+    pub(super) lines: Vec<Line>,
+    /// The digest of what each blank node says.
+    // bounded: these too by the byte limit of one component.
+    pub(super) contents: Vec<Hash>,
+    /// If the contents do not tell all apart that they should.
+    pub(super) apart: Option<Vec<Hash>>,
+    /// The place of each blank node. If `apart` is there, only of those that
+    /// need a label.
+    pub(super) positions: Vec<usize>,
+    /// Whether the contents tell all nodes apart that can be told apart.
+    is_distinct: bool,
+    first: Option<SourceLabel>,
+    /// Those that need a label.
+    nodes: Vec<(NodeIndex, BlankNodeId<String>)>,
+}
+
 /// What does not depend on the source: neither on its order nor on its
 /// labels.
 pub(super) struct Canonical {
@@ -76,7 +94,8 @@ pub(super) struct Canonical {
     /// Equal for two components with one `digest` only if they say the same.
     pub(super) apart: Hash,
     /// Tells two components apart that say the same. This does depend on the
-    /// source: only comments can show which is which, and they stay with their
+    /// source, but a component with the same `digest` and `apart` has the same
+    /// lines, and swapping the two is an automorphism of the graph: only comments can show which is which, and they stay with their
     /// node when the document is read again.
     pub(super) first: Option<SourceLabel>,
     pub(super) nodes: Vec<Placed>,
@@ -142,20 +161,24 @@ impl Component {
         }
     }
 
-    /// The hash of all lines, with `name` for each blank node.
-    fn digest(
-        lines: &[Line],
-        work: &mut Work,
-        mut name: impl FnMut(NodeIndex, &mut String),
-    ) -> Result<Hash, Exhausted> {
-        let mut text: Vec<_> = lines.iter().map(|line| line.render(&mut name)).collect();
-        text.sort_unstable();
-        let text = text.concat();
-        work.charge(text.len())?;
-        Ok(*blake3::hash(text.as_bytes()).as_bytes())
+    pub(super) fn canonical(self, work: &mut Work) -> Result<Canonical, Exhausted> {
+        self.places(work)?.canonical(work)
     }
 
-    pub(super) fn canonical(mut self, work: &mut Work) -> Result<Canonical, Exhausted> {
+    /// Order the blank nodes.
+    ///
+    /// The source may decide between two orders only if an automorphism of the
+    /// component swaps them: a renaming of the blank nodes after which the lines
+    /// are the same. The lines have to say all that differs, so a helper has a
+    /// line of its own. The places where the source can decide are:
+    ///
+    /// - [`Ranks::compare`], for two ways through the graph in [`Rdfc10`].
+    /// - The roots and each generation in [`Family::positions`].
+    /// - [`Canonical::first`], for two components.
+    ///
+    /// Each says why the rule holds there. `small_graphs.rs` tests it on all small
+    /// graphs.
+    pub(super) fn places(mut self, work: &mut Work) -> Result<Places, Exhausted> {
         self.number();
         self.add_empty_graphs();
         self.mark_helpers();
@@ -169,7 +192,6 @@ impl Component {
             .into_iter()
             .filter_map(|node| Some((self.numbers.get(&node)?, node)))
             .collect();
-        // Whether the contents tell all nodes apart that can be told apart.
         let is_distinct = match self.which {
             LabelledNodes::Shared => {
                 let labelled = nodes.iter().map(|(number, _)| contents[*number]);
@@ -199,6 +221,42 @@ impl Component {
                 positions[*number] = position;
             }
         }
+        Ok(Places {
+            lines,
+            contents,
+            apart,
+            positions,
+            is_distinct,
+            first,
+            nodes,
+        })
+    }
+}
+
+impl Places {
+    /// The hash of all lines, with `name` for each blank node.
+    fn digest(
+        lines: &[Line],
+        work: &mut Work,
+        mut name: impl FnMut(NodeIndex, &mut String),
+    ) -> Result<Hash, Exhausted> {
+        let mut text: Vec<_> = lines.iter().map(|line| line.render(&mut name)).collect();
+        text.sort_unstable();
+        let text = text.concat();
+        work.charge(text.len())?;
+        Ok(*blake3::hash(text.as_bytes()).as_bytes())
+    }
+
+    pub(super) fn canonical(self, work: &mut Work) -> Result<Canonical, Exhausted> {
+        let Self {
+            lines,
+            contents,
+            apart,
+            positions,
+            is_distinct,
+            first,
+            nodes,
+        } = self;
         let digest = Self::digest(&lines, work, |node, line| {
             if is_distinct {
                 ContentDigests::hex(&contents[node], line);
@@ -206,11 +264,15 @@ impl Component {
                 line.push_str(&positions[node].to_string());
             }
         })?;
+        // Which nodes have a label can be the only difference to a component in
+        // which other nodes are shared. Those with a label have the first
+        // numbers.
         let apart = match apart {
-            Some(apart) if apart != contents => Self::digest(&lines, work, |node, line| {
+            Some(apart) => Self::digest(&lines, work, |node, line| {
+                line.push(if node < nodes.len() { 's' } else { 'n' });
                 ContentDigests::hex(&apart[node], line);
             })?,
-            _ => digest,
+            None => digest,
         };
         let nodes = nodes
             .into_iter()

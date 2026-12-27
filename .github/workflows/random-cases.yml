@@ -29,6 +29,10 @@ jobs:
         with:
           toolchain: 1.99.1
           rustflags: -D warnings
+      - name: All small graphs, up to a larger size than on a pull request
+        run: cargo test --release --locked --lib -- --include-ignored
+        env:
+          PROPTEST_CASES: ${{ inputs.cases || 100000 }}
       - run: cargo test --release --locked --test graphs
         env:
           PROPTEST_CASES: ${{ inputs.cases || 100000 }}

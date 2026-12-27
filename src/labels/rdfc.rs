@@ -121,6 +121,8 @@ impl<'a> Rdfc10<'a> {
                 issuer.issue(node);
                 explored.push(Exploration::run(self, node, issuer)?);
             }
+            // Equal hashes stand for equal graphs around the two nodes. For what
+            // the lines leave out, see `Ranks::compare`.
             explored.sort_by(|left, right| {
                 let by_hash = left.hash.cmp(&right.hash);
                 by_hash.then_with(|| self.ranks.compare(&left.issuer.order, &right.issuer.order))
