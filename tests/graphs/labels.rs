@@ -368,6 +368,31 @@ async fn what_refers_to_a_node_can_tell_others_apart() {
     .await;
 }
 
+/// `y` and `n` both refer to `x`, and `x` leads back to `y` alone. The search
+/// is for `l1` and `l2`, and has no need of what refers to `y` and `n`.
+#[tokio::test]
+async fn a_node_in_a_cycle_differs_from_one_that_leads_to_it() {
+    let statements = [
+        ("_:y", "urn:p", "_:x"),
+        ("_:n", "urn:p", "_:x"),
+        ("_:x", "urn:q", "_:c"),
+        ("_:c", "urn:1", "_:y"),
+        ("_:x", "urn:r", "_:l1"),
+        ("_:e", "urn:r", "_:l1"),
+        ("_:x", "urn:s", "_:l2"),
+        ("_:e", "urn:s", "_:l2"),
+        ("_:h1", "urn:1", "_:y"),
+        ("_:h2", "urn:2", "_:n"),
+        ("_:h3", "urn:3", "_:n"),
+    ];
+    let mut statements = statements.map(|(s, p, o)| ("", s, p, o)).to_vec();
+    // The numbers of `l1` and `l2` among these show the order of the groups.
+    let others = (0..30).map(|n| [format!("_:z{n}"), format!("urn:t{n}"), format!("_:k{n}")]);
+    let others: Vec<_> = others.collect();
+    statements.extend(others.iter().map(|[s, p, o]| ("", &**s, &**p, &**o)));
+    has_one_set_of_labels(&statements).await;
+}
+
 /// The nodes under `a`, `b` and `d` say nothing. Those of `d` are one step
 /// further from a node with a place, wherever `d` is in the source.
 #[tokio::test]

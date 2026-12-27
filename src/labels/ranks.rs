@@ -1,6 +1,9 @@
 //! [`Ranks`] — decides between blank nodes that nothing tells apart.
 
-use {super::line::NodeIndex, std::cmp::Ordering};
+use {
+    super::{content::Hash, line::NodeIndex},
+    std::cmp::Ordering,
+};
 
 /// The nodes that get a label have the lowest numbers, in the order of their
 /// labels in the source. Each has its number as its rank. If the source has
@@ -12,6 +15,9 @@ pub(super) struct Ranks {
     labelled: usize,
     // bounded: one entry per blank node of the component.
     ranks: Vec<NodeIndex>,
+    /// What each node says, if the search does not see all lines.
+    // bounded: as `ranks`.
+    said: Vec<Hash>,
 }
 
 impl Ranks {
@@ -19,6 +25,7 @@ impl Ranks {
         Self {
             labelled,
             ranks: (0..nodes).collect(),
+            said: Vec::new(),
         }
     }
 
@@ -30,14 +37,21 @@ impl Ranks {
         }
     }
 
+    /// Tell what each node says. Nodes that differ in this are not
+    /// interchangeable, also if a search finds no difference.
+    pub(super) fn tell(&mut self, said: &[Hash]) {
+        self.said = said.to_vec();
+    }
+
     pub(super) fn get(&self, node: NodeIndex) -> NodeIndex {
         self.ranks[node]
     }
 
-    /// Compare two ways through the same graph, by the labelled nodes that
-    /// they come to first.
+    /// Compare two ways through the same graph, by what the nodes on them say,
+    /// and then by the labelled nodes that they come to first.
     pub(super) fn compare(&self, left: &[NodeIndex], right: &[NodeIndex]) -> Ordering {
-        self.labelled_on(left).cmp(self.labelled_on(right))
+        let by_said = self.said_on(left).cmp(self.said_on(right));
+        by_said.then_with(|| self.labelled_on(left).cmp(self.labelled_on(right)))
     }
 
     /// A position as text. Nodes that are nested in different places come in
@@ -51,6 +65,10 @@ impl Ranks {
         } else {
             format!("{position:020}")
         }
+    }
+
+    fn said_on(&self, nodes: &[NodeIndex]) -> impl Iterator<Item = Option<&Hash>> {
+        nodes.iter().map(|node| self.said.get(*node))
     }
 
     fn labelled_on(&self, nodes: &[NodeIndex]) -> impl Iterator<Item = NodeIndex> {

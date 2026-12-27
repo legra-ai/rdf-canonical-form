@@ -112,7 +112,7 @@ impl Family {
     /// The place of every blank node. It depends on the source only for nodes
     /// that are interchangeable: then the one with the lower rank is first.
     pub(super) fn positions(
-        self,
+        mut self,
         lines: &[Line],
         contents: &[Hash],
         work: &mut Work,
@@ -139,14 +139,13 @@ impl Family {
                 }
             }
         } else {
+            self.ranks.tell(&apart);
             let known = self.known(lines, contents, &apart);
             let is_known = |node: NodeIndex| known[node].clone();
-            let twins = self.twins(contents, &known);
             // bounded: by the lines of the component.
             let mut counts = BTreeMap::<Line, usize>::new();
             for line in lines {
-                let is_open = line.subject().is_none_or(|node| known[node].is_none());
-                if is_open || line.objects().any(|node| twins.contains(&node)) {
+                if line.subject().is_none_or(|node| known[node].is_none()) {
                     *counts.entry(line.clone().replace(is_known)).or_default() += 1;
                 }
             }
@@ -216,22 +215,10 @@ impl Family {
         generations
     }
 
-    /// The shared nodes that say the same as a node that is not shared, if it
-    /// is not in `known`. What refers to such a node can be the only
-    /// difference between the two.
-    fn twins(&self, contents: &[Hash], known: &[Option<String>]) -> BTreeSet<NodeIndex> {
-        let single = self.nested.iter().chain(&self.roots);
-        let open = single.filter(|node| known[**node].is_none());
-        let said: BTreeSet<_> = open.map(|node| contents[*node]).collect();
-        let shared = self.shared.iter().copied();
-        shared
-            .filter(|node| said.contains(&contents[*node]))
-            .collect()
-    }
-
     /// For each nested node and each root that leads to no shared node which
-    /// says the same as another one: a text that says all about it. Its lines
-    /// can tell such shared nodes apart only through one of [`Self::twins`].
+    /// says the same as another one: a text that says all about it. The search
+    /// does not get its lines. If they are the only difference between two
+    /// nodes, `apart` has it too, and decides when the search finds none.
     fn known(&self, lines: &[Line], contents: &[Hash], apart: &[Hash]) -> Vec<Option<String>> {
         let mut counts = BTreeMap::<Hash, usize>::new();
         for node in &self.shared {
