@@ -1,0 +1,215 @@
+//! [`Family`] — an order for all blank nodes of a component.
+
+use {
+    super::{
+        content::{ContentDigests, Hash},
+        line::{Line, NodeIndex},
+        rdfc::Rdfc10,
+        work::{Exhausted, Work},
+    },
+    std::collections::{BTreeMap, BTreeSet},
+};
+
+/// How the blank nodes of a component hang together.
+///
+/// Most blank nodes are used in one place, or in none. Then the place and what
+/// they say tell them apart, and two that have both in common are
+/// interchangeable. RDFC-1.0 finds that out by trying every order, which takes
+/// forever for a dozen of them, so it gets only the nodes that need it.
+pub(super) struct Family {
+    /// The only line that mentions the node in its object, and nowhere else.
+    // bounded: all by the number of blank nodes in the component.
+    parent: Vec<Option<usize>>,
+    /// The nodes with a parent, each after its parent.
+    nested: Vec<NodeIndex>,
+    /// The nodes that no line refers to.
+    roots: Vec<NodeIndex>,
+    /// All others.
+    shared: Vec<NodeIndex>,
+}
+
+impl Family {
+    pub(super) fn of(lines: &[Line], count: usize) -> Self {
+        // bounded: as the nodes.
+        let mut references = vec![0_usize; count];
+        let mut parent = vec![None; count];
+        for (at, line) in lines.iter().enumerate() {
+            for mention in line.mentions().iter().filter(|it| it.position != "s") {
+                references[mention.node] += 1;
+                parent[mention.node] = (mention.position == "o").then_some(at);
+            }
+        }
+        for (parent, references) in parent.iter_mut().zip(&references) {
+            if *references != 1 {
+                *parent = None;
+            }
+        }
+        Self::cut_cycles(lines, &mut parent);
+        let mut children = vec![Vec::new(); count];
+        let mut nested = Vec::new();
+        for (node, parent) in parent.iter().enumerate() {
+            match parent.map(|at| lines[at].subject()) {
+                Some(Some(subject)) => children[subject].push(node),
+                Some(None) => nested.push(node),
+                None => {}
+            }
+        }
+        for node in 0..count {
+            if parent[node].is_none() {
+                nested.append(&mut children[node]);
+            }
+        }
+        let mut at = 0;
+        while let Some(node) = nested.get(at).copied() {
+            nested.append(&mut children[node]);
+            at += 1;
+        }
+        let (roots, shared) = (0..count)
+            .filter(|node| parent[*node].is_none())
+            .partition(|node| references[*node] == 0);
+        Self {
+            parent,
+            nested,
+            roots,
+            shared,
+        }
+    }
+
+    /// Nodes that lead back to themselves have no parent. What hangs below them
+    /// keeps its own.
+    fn cut_cycles(lines: &[Line], parent: &mut [Option<usize>]) {
+        // The start from which each node was visited first.
+        // bounded: as the nodes.
+        let mut visited = vec![None; parent.len()];
+        for start in 0..parent.len() {
+            let up = |parent: &[Option<usize>], node: NodeIndex| {
+                parent[node].and_then(|at| lines[at].subject())
+            };
+            let mut next = Some(start);
+            while let Some(node) = next.filter(|node| visited[*node].is_none()) {
+                visited[node] = Some(start);
+                next = up(parent, node);
+            }
+            // A node of this same walk: it is in a cycle, and so is all that
+            // is above it. The walk ends when it comes round.
+            while let Some(node) = next.filter(|node| visited[*node] == Some(start)) {
+                next = up(parent, node);
+                parent[node] = None;
+            }
+        }
+    }
+
+    /// The place of every blank node. It depends on the source only for nodes
+    /// that are interchangeable: then the one with the lower number is first.
+    pub(super) fn positions(
+        self,
+        lines: &[Line],
+        contents: &[Hash],
+        work: &mut Work,
+    ) -> Result<Vec<usize>, Exhausted> {
+        let mut positions = vec![0; contents.len()];
+        let mut next = 0;
+        let mut place = |positions: &mut Vec<usize>, node: NodeIndex| {
+            positions[node] = next;
+            next += 1;
+        };
+        let distinct: BTreeSet<_> = self.shared.iter().map(|node| contents[*node]).collect();
+        // bounded: by the nodes of the component.
+        let mut placed = BTreeSet::new();
+        if distinct.len() == self.shared.len() {
+            for nodes in [&self.shared, &self.roots] {
+                let mut nodes = nodes.clone();
+                nodes.sort_by_key(|node| (contents[*node], *node));
+                for node in nodes {
+                    place(&mut positions, node);
+                    placed.insert(node);
+                }
+            }
+        } else {
+            let known = self.known(lines, contents);
+            let is_known = |node: NodeIndex| known[node].clone();
+            // bounded: by the lines of the component.
+            let mut counts = BTreeMap::<Line, usize>::new();
+            for line in lines {
+                if line.subject().is_none_or(|node| known[node].is_none()) {
+                    *counts.entry(line.clone().replace(is_known)).or_default() += 1;
+                }
+            }
+            let rest: Vec<_> = counts
+                .into_iter()
+                .map(|(line, count)| line.times(count))
+                .collect();
+            let order = Rdfc10::order(&rest, contents.len(), work)?;
+            let mut roots = self.roots.clone();
+            roots.sort_by_key(|node| (contents[*node], *node));
+            let first = order.into_iter().filter(|node| known[*node].is_none());
+            let roots = roots.into_iter().filter(|node| known[*node].is_some());
+            for node in first.chain(roots) {
+                place(&mut positions, node);
+                placed.insert(node);
+            }
+        }
+        // One generation after the other, so that each parent has its place.
+        let mut nested = self.nested.iter().copied().peekable();
+        while nested.peek().is_some() {
+            let mut generation = Vec::new();
+            while let Some(node) = nested.next_if(|node| self.is_ready(*node, lines, &placed)) {
+                let Some(at) = self.parent[node].filter(|_| !placed.contains(&node)) else {
+                    continue;
+                };
+                let place = lines[at].render(|other, line| {
+                    if other == node {
+                        line.push('n');
+                    } else {
+                        line.push_str(&positions[other].to_string());
+                    }
+                });
+                work.charge(place.len())?;
+                generation.push((place, contents[node], node));
+            }
+            generation.sort_unstable();
+            for (_, _, node) in generation {
+                place(&mut positions, node);
+                placed.insert(node);
+            }
+        }
+        Ok(positions)
+    }
+
+    fn is_ready(&self, node: NodeIndex, lines: &[Line], placed: &BTreeSet<NodeIndex>) -> bool {
+        let parent = self.parent[node].and_then(|at| lines[at].subject());
+        parent.is_none_or(|parent| placed.contains(&parent))
+    }
+
+    /// For each nested node and each root that leads to no shared node which
+    /// says the same as another one: a text that says all about it. Its lines
+    /// cannot tell such shared nodes apart.
+    fn known(&self, lines: &[Line], contents: &[Hash]) -> Vec<Option<String>> {
+        let mut counts = BTreeMap::<Hash, usize>::new();
+        for node in &self.shared {
+            *counts.entry(contents[*node]).or_default() += 1;
+        }
+        let mut is_open = vec![false; contents.len()];
+        for node in &self.shared {
+            is_open[*node] = counts[&contents[*node]] > 1;
+        }
+        let mut about = vec![Vec::new(); contents.len()];
+        for line in lines {
+            if let Some(subject) = line.subject() {
+                about[subject].extend(line.objects());
+            }
+        }
+        for node in self.nested.iter().rev().chain(&self.roots) {
+            is_open[*node] = about[*node].iter().any(|object| is_open[*object]);
+        }
+        let mut texts = vec![None; contents.len()];
+        for node in self.nested.iter().chain(&self.roots) {
+            if !is_open[*node] {
+                let mut text = String::from("_:n");
+                ContentDigests::hex(&contents[*node], &mut text);
+                texts[*node] = Some(text);
+            }
+        }
+        texts
+    }
+}

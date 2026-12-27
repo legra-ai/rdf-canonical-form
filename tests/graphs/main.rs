@@ -4,5 +4,6 @@ mod comments;
 mod common;
 mod datasets;
 mod form1;
+mod labels;
 mod stack;
 mod toolkit;

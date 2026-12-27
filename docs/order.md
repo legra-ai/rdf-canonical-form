@@ -76,12 +76,24 @@ those above:
 - a blank node that is the name of a graph.
 
 The hash of a label also has the graph of each statement. A blank node that is
-the name of a graph says what is in that graph too, or that it is empty. So a label can change when
-a statement moves to another graph. A dataset with a default graph alone has the
-same order and the same labels as that graph.
+the name of a graph says what is in that graph too, or that it is empty. So a
+label can change when a statement moves to another graph. A dataset with a
+default graph alone has the same order and the same labels as that graph.
 
 All statements in a graph whose name is a blank node are connected with that
 name, and `OrderingLimits::with_component_bytes` bounds them together.
+
+## Labels for formats of lines
+
+N-Triples and N-Quads write every blank node by its label. `LabellingStage`
+gives all blank nodes of a dataset a label of form 1: a hash of what the node
+says, and a number for the second one that says the same. So the change of one
+statement does not change all labels, as the numbers of RDFC-1.0 would.
+
+If two nodes say the same, the one that is named first follows from the nodes
+that several statements refer to, and then from the place that refers to each
+of the others. It depends on the dataset alone, as above. This stage does not
+order the statements.
 
 # The order of rdf-toolkit
 

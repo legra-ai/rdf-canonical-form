@@ -6,6 +6,7 @@ mod connect;
 mod connected;
 mod content;
 mod explore;
+mod family;
 mod labelling;
 mod line;
 mod mentions;
@@ -16,9 +17,10 @@ mod scope;
 mod work;
 
 pub(crate) use {
+    component::LabelledNodes,
     labelling::{Labelled, Labelling},
     mentions::{Mentions, Renames},
-    relabel::Relabelling,
+    relabel::{Relabelling, Renaming, Waiting},
     scope::LabelScope,
 };
 

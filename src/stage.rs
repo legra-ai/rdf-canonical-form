@@ -277,6 +277,22 @@ impl OrderingStage {
         self.references.push(row.clone(), row, bytes).await
     }
 
+    /// Refuse what the labels cannot take.
+    pub(crate) fn check(entry: &Entry) -> Result<(), OrderingError> {
+        match &entry.item {
+            Item::Statement(triple) => Self::check_depth(triple)?,
+            Item::Comment(comment) => {
+                if let CommentPlace::Value(triple) | CommentPlace::ValueLine(triple) =
+                    &comment.place
+                {
+                    Self::check_depth(triple)?;
+                }
+            }
+            Item::Graph | Item::GraphComment(..) => {}
+        }
+        Self::check_scopes(entry)
+    }
+
     /// Triple terms are visited recursively from here on.
     fn check_depth(triple: &Triple) -> Result<(), OrderingError> {
         let mut depth = NestingDepth::ROOT;
