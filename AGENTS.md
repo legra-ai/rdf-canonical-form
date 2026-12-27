@@ -26,6 +26,9 @@ migrations or compatibility paths for hypothetical consumers.
 - The labels of form 1 must not depend on the source: the property tests in
   `tests/graphs/form1.rs` shuffle and rename. `src/labels/rdfc_tests.rs` runs
   the W3C tests of RDFC-1.0.
+- After a change to the labels, run the workflow *Random cases* on the branch:
+  `gh workflow run random-cases.yml --ref <branch>`. It runs the random tests
+  with 100,000 cases each, and also runs once a week.
 - A change to the list `InvisibleCharacters` changes the documents of everyone
   who uses it. `src/labels/line.rs` must not use it: a line is hashed, and
   canonical N-Quads has its own list.
