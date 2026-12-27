@@ -20,9 +20,9 @@ mod tree;
 mod vocabulary;
 
 pub use {
-    comment::{Comment, CommentPlace, DocumentPlace},
+    comment::{Comment, CommentPlace, DocumentPlace, GraphPlace},
     error::{Budget, OrderingError, Reference, References, UnorderedTerm},
-    graph::OrderedGraph,
+    graph::{GraphBlock, OrderedGraph},
     limits::OrderingLimits,
     order::DocumentOrder,
     stage::OrderingStage,

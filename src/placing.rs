@@ -5,7 +5,8 @@ use {
         OrderingError,
         entry::Entry,
         headers::Headers,
-        row::{AncestorRow, PlacedKey, PlacedRow, Retained},
+        key::SortKey,
+        row::{AncestorRow, PlacedKey, PlacedRow, Retained, Tier},
         session::{Sorted, Sorting},
     },
     rdf_structural_model::Subject,
@@ -36,9 +37,23 @@ impl<'a> Placing<'a> {
     ) -> Result<(), OrderingError> {
         let digest = entry.digest();
         let row = PlacedRow::new(top, entry);
-        let (tier, top) = self.headers.place(row.top());
-        let key = PlacedKey { tier, top, digest };
-        let bytes = size_of::<PlacedKey>() + key.top.retained_bytes() + row.retained_bytes();
+        let name = row.entry().graph.as_deref();
+        let graph = self.headers.graph(name);
+        let (tier, top) = if row.entry().is_about_graph() {
+            (Tier::Graph, SortKey::default())
+        } else {
+            self.headers.place(name, row.top())
+        };
+        let key = PlacedKey {
+            graph,
+            tier,
+            top,
+            digest,
+        };
+        let bytes = size_of::<PlacedKey>()
+            + key.graph.retained_bytes()
+            + key.top.retained_bytes()
+            + row.retained_bytes();
         self.placed.push(key, row, bytes).await
     }
 

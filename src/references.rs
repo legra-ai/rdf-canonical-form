@@ -6,7 +6,7 @@ mod cut;
 use {
     crate::{
         DocumentOrder, OrderingError, Reference, References,
-        entry::Entry,
+        entry::{Entry, Item},
         labels::{Labelled, Labelling},
         row::{AncestorRow, ReferencePlace, ReferenceRow, Referrer},
         session::{Sorted, Sorting},
@@ -80,31 +80,50 @@ impl Referrers {
     ) -> Result<Table, OrderingError> {
         let mut table = Sorting::open(sorter, "parents", false).await?;
         let mut counts = Counts::default();
-        while let Some(ReferenceRow { node, place }) = references.next().await? {
-            let is_shared = references.peek().await?.is_some_and(|it| it.node == node);
-            match place {
-                ReferencePlace::Object(referrer) if !is_shared => {
-                    let row = AncestorRow {
-                        node,
-                        is_top: matches!(referrer.subject, Subject::Iri(_)),
-                        parent: referrer.subject.clone(),
-                        ancestor: referrer.subject,
-                    };
-                    counts.push(&mut table, row).await?;
-                }
-                ReferencePlace::Object(referrer) if order == DocumentOrder::RdfToolkit => {
-                    return Err(Self::shared(node, referrer, references).await?);
-                }
-                place => {
-                    labelled.mentioned_under(place.subject()).await?;
-                    while references.peek().await?.is_some_and(|it| it.node == node) {
-                        if let Some(row) = references.next().await? {
-                            labelled.mentioned_under(row.place.subject()).await?;
+        let mut next = references.next().await?;
+        while let Some(ReferenceRow { node, place }) = next {
+            let mut graphs = 0_u64;
+            let mut only = None;
+            let mut needs_label = false;
+            let mut place = Some(place);
+            while let Some(current) = place {
+                let is_last = references.peek().await?.is_none_or(|it| it.node != node);
+                match current {
+                    ReferencePlace::Graph(_) => {
+                        graphs += 1;
+                        needs_label |= graphs > 1;
+                    }
+                    ReferencePlace::Object(referrer) if is_last && !needs_label => {
+                        only = Some(referrer);
+                    }
+                    ReferencePlace::Object(referrer) if order == DocumentOrder::RdfToolkit => {
+                        return Err(Self::shared(node, referrer, references).await?);
+                    }
+                    current => {
+                        needs_label = true;
+                        if let Some(subject) = current.subject() {
+                            labelled.mentioned_under(subject).await?;
                         }
                     }
-                    labelled.add(node).await?;
                 }
+                place = if is_last {
+                    None
+                } else {
+                    references.next().await?.map(|row| row.place)
+                };
             }
+            if needs_label {
+                labelled.add(node).await?;
+            } else if let Some(referrer) = only {
+                let row = AncestorRow {
+                    node,
+                    is_top: matches!(referrer.subject, Subject::Iri(_)),
+                    parent: referrer.subject.clone(),
+                    ancestor: referrer.subject,
+                };
+                counts.push(&mut table, row).await?;
+            }
+            next = references.next().await?;
         }
         let rows = table.finish().await?;
         Ok(Table { rows, counts })
@@ -140,7 +159,7 @@ impl Referrers {
     ) -> Result<OrderingError, OrderingError> {
         let mut references = References::default();
         while let Some(entry) = statements.next().await? {
-            let Entry::Statement(triple) = entry else {
+            let Item::Statement(triple) = entry.item else {
                 continue;
             };
             let (subject, property, object) = triple.into_parts();

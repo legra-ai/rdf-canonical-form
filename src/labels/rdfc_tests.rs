@@ -23,10 +23,10 @@ impl Quad<'_> {
         };
         let triple = Triple::new(subject, predicate, this.term());
         if this.0.trim_start().starts_with('.') {
-            Line::of(&triple, numbers)
+            Line::of(&triple, None, numbers)
         } else {
             let graph = Subject::try_from(this.term()).unwrap();
-            Line::in_graph(&triple, &graph, numbers)
+            Line::of(&triple, Some(&graph), numbers)
         }
     }
 
