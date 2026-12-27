@@ -33,6 +33,9 @@ comes first, and `OrderedGraph::next_graph` goes to each named graph.
 `LabellingStage` gives all blank nodes of a dataset such a label, for N-Triples
 and N-Quads, which cannot nest them.
 
+`InvisibleCharacters` is the list of the characters that a writer for people
+writes as codes such as `\u200B`, because nobody would see them.
+
 The order depends on the graph alone: not on the order of the source, and not
 on its blank node labels. Graphs larger than memory are sorted on disk.
 
@@ -56,6 +59,7 @@ rules.
 - [Getting started](https://legra-ai.github.io/rdf-canonical-form/getting-started/)
 - [The order](https://legra-ai.github.io/rdf-canonical-form/order/)
 - [What is refused](https://legra-ai.github.io/rdf-canonical-form/refused/)
+- [Invisible characters](https://legra-ai.github.io/rdf-canonical-form/invisible/)
 - [Memory](https://legra-ai.github.io/rdf-canonical-form/memory/)
 
 ## License
