@@ -57,9 +57,16 @@ impl Ranks {
     /// is about a node that is not on the way, or refers to one that says
     /// something else than all other nodes. What all nodes say, with every line,
     /// is in `said`, and is the same on both ways.
+    ///
+    /// If the source has the labels from here, they must decide for the way that
+    /// gave them. The labelled nodes on it have their numbers in its order. What
+    /// is nested in another node may have a number from a later place on it, so
+    /// that decides only if all labelled nodes on the two ways are the same.
     pub(super) fn compare(&self, left: &[NodeIndex], right: &[NodeIndex]) -> Ordering {
         let by_said = self.said_on(left).cmp(self.said_on(right));
-        by_said.then_with(|| self.labelled_on(left).cmp(self.labelled_on(right)))
+        by_said
+            .then_with(|| self.labelled_on(left).cmp(self.labelled_on(right)))
+            .then_with(|| self.nested_on(left).cmp(self.nested_on(right)))
     }
 
     /// A position as text. Nodes that are nested in different places come in
@@ -80,6 +87,10 @@ impl Ranks {
     }
 
     fn labelled_on(&self, nodes: &[NodeIndex]) -> impl Iterator<Item = NodeIndex> {
+        nodes.iter().copied().filter(|node| *node < self.labelled)
+    }
+
+    fn nested_on(&self, nodes: &[NodeIndex]) -> impl Iterator<Item = NodeIndex> {
         let ranks = nodes.iter().map(|node| self.lowest[*node]);
         ranks.filter(|rank| *rank < self.labelled)
     }

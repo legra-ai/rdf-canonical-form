@@ -83,7 +83,7 @@ pub(super) struct Places {
     is_distinct: bool,
     first: Option<SourceLabel>,
     /// Those that need a label.
-    nodes: Vec<(NodeIndex, BlankNodeId<String>)>,
+    pub(super) nodes: Vec<(NodeIndex, BlankNodeId<String>)>,
 }
 
 /// What does not depend on the source: neither on its order nor on its

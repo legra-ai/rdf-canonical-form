@@ -2,8 +2,8 @@
 
 use {
     crate::labels::{
-        component::{Component, LabelledNodes},
-        content::ContentDigests,
+        component::{Component, LabelledNodes, Placed},
+        content::{ContentDigests, Hash},
         scope::LabelScope,
         work::Work,
     },
@@ -105,39 +105,9 @@ impl Small {
     /// The lines with the places of the nodes, and the digests. The names and
     /// the order of the source are those of this graph.
     fn places(&self, which: LabelledNodes, names: &Names) -> (String, Digests) {
-        let shared = self.shared();
-        let node = |node: usize| {
-            if self.helpers[node] {
-                names.helpers[node].clone()
-            } else {
-                names.nodes[node].clone()
-            }
-        };
-        let make = || {
-            let mut component = Component::new(which);
-            for (number, is_helper) in self.helpers.iter().enumerate() {
-                let is_labelled = match which {
-                    LabelledNodes::All => !is_helper,
-                    LabelledNodes::Shared => shared[number],
-                };
-                if is_labelled {
-                    component.labelled(node(number));
-                }
-            }
-            for (subject, property, object, graph) in &self.edges {
-                let triple = Triple::new(
-                    Subject::BlankNode(node(*subject)),
-                    names.properties[*property].clone(),
-                    Term::BlankNode(node(*object)),
-                );
-                let graph = graph.map(|graph| Subject::BlankNode(node(graph)));
-                component.statement(&triple, graph.as_ref());
-            }
-            component
-        };
         let mut work = Work::new(1 << 30);
-        let places = make().places(&mut work).unwrap();
-        let labelled = shared.iter().filter(|it| **it).count();
+        let places = self.component(which, names).places(&mut work).unwrap();
+        let labelled = places.nodes.len();
         let lines = places.lines.iter().map(|line| {
             line.render(|number, text| {
                 if which == LabelledNodes::All || number < labelled {
@@ -150,8 +120,81 @@ impl Small {
         });
         let mut lines: Vec<_> = lines.collect();
         lines.sort_unstable();
-        let canonical = make().canonical(&mut work).unwrap();
+        let canonical = self.component(which, names).canonical(&mut work).unwrap();
         (lines.concat(), (canonical.digest, canonical.apart))
+    }
+
+    fn component(&self, which: LabelledNodes, names: &Names) -> Component {
+        let shared = self.shared();
+        let blank = |node: usize| {
+            if self.helpers[node] {
+                names.helpers[node].clone()
+            } else {
+                names.nodes[node].clone()
+            }
+        };
+        let mut component = Component::new(which);
+        for (number, is_helper) in self.helpers.iter().enumerate() {
+            let is_labelled = match which {
+                LabelledNodes::All => !is_helper,
+                LabelledNodes::Shared => shared[number],
+            };
+            if is_labelled {
+                component.labelled(blank(number));
+            }
+        }
+        for (subject, property, object, graph) in &self.edges {
+            let triple = Triple::new(
+                Subject::BlankNode(blank(*subject)),
+                names.properties[*property].clone(),
+                Term::BlankNode(blank(*object)),
+            );
+            let graph = graph.map(|graph| Subject::BlankNode(blank(graph)));
+            component.statement(&triple, graph.as_ref());
+        }
+        component
+    }
+
+    /// The number after each label and what it shows, for the nodes that get
+    /// one.
+    fn labels(&self, which: LabelledNodes, names: &Names) -> Vec<Option<(usize, Hash)>> {
+        let mut work = Work::new(1 << 30);
+        let canonical = self.component(which, names).canonical(&mut work).unwrap();
+        let mut nodes = canonical.nodes;
+        nodes.sort_by_key(|it| (it.content, it.position));
+        let mut labels = vec![None; self.helpers.len()];
+        let mut last = None;
+        for Placed { node, content, .. } in nodes {
+            let count = match last {
+                Some((count, before)) if before == content => count + 1,
+                _ => 0,
+            };
+            last = Some((count, content));
+            let node = names.nodes.iter().position(|it| *it == node).unwrap();
+            labels[node] = last;
+        }
+        labels
+    }
+
+    /// Every node keeps the label that it got, also if another one could have
+    /// it: a comment stays with its node when the result is ordered again.
+    fn check_again(&self, which: LabelledNodes, names: &Names) {
+        let labels = self.labels(which, names);
+        // Shorter labels come first, so all without a number do. The nodes
+        // without a label come last.
+        let mut nodes: Vec<_> = (0..labels.len()).collect();
+        nodes.sort_by_key(|node| (labels[*node].is_none(), labels[*node]));
+        let mut renaming = vec![0; nodes.len()];
+        for (name, node) in nodes.iter().enumerate() {
+            renaming[*node] = name;
+        }
+        let again = self.renamed(&renaming).labels(which, names);
+        for (node, label) in labels.iter().enumerate() {
+            assert!(
+                again[renaming[node]] == *label,
+                "node {node} of {self:?} gets another label the second time"
+            );
+        }
     }
 
     /// The digests, which are the same for all `renamings`.
@@ -164,6 +207,7 @@ impl Small {
                 "the source decides the order of {self:?} as {renaming:?}"
             );
         }
+        self.check_again(which, names);
         expected.1
     }
 
