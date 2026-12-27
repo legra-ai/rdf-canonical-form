@@ -345,6 +345,52 @@ async fn equal_comments_all_stay() {
     assert_eq!(offsets, [expected, beside].concat());
 }
 
+/// The labels are the same for many orders and names in the source.
+async fn has_one_set_of_labels(statements: &[(&str, &str, &str, &str)]) {
+    let dataset = Dataset::parse(statements);
+    let lines = Labelled::of_dataset(&dataset).await.lines();
+    let random = &mut Random::new(3);
+    for _ in 0..40 {
+        let shuffled = dataset.shuffled(random);
+        assert_eq!(Labelled::of_dataset(&shuffled).await.lines(), lines);
+    }
+}
+
+/// `x` and `y` say the same, and so do the graphs that they are in. Only `r`
+/// makes a difference, by referring to `y`.
+#[tokio::test]
+async fn what_refers_to_a_node_can_tell_others_apart() {
+    has_one_set_of_labels(&[
+        ("_:g1", "_:x", "urn:p", "_:y"),
+        ("_:g2", "_:y", "urn:p", "_:x"),
+        ("urn:g", "_:r", "urn:p", "_:y"),
+    ])
+    .await;
+}
+
+/// The nodes under `a`, `b` and `d` say nothing. Those of `d` are one step
+/// further from a node with a place, wherever `d` is in the source.
+#[tokio::test]
+async fn nested_nodes_have_one_order() {
+    let parents = [
+        ("_:a", ["_:a0", "_:two", "_:one"]),
+        ("_:b", ["_:two", "_:two", "_:b2"]),
+        ("_:c", ["_:one", "_:one", "_:q"]),
+        ("_:d", ["_:d0", "_:d1", "_:q"]),
+    ];
+    let properties = ["urn:p0", "urn:p1", "urn:p2"];
+    let mut statements = vec![
+        ("", "_:q", "urn:p", "urn:a"),
+        ("", "_:top1", "urn:p", "_:a"),
+        ("", "_:top2", "urn:p", "_:d"),
+    ];
+    for (parent, objects) in parents {
+        let objects = properties.into_iter().zip(objects);
+        statements.extend(objects.map(|(property, object)| ("", parent, property, object)));
+    }
+    has_one_set_of_labels(&statements).await;
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 

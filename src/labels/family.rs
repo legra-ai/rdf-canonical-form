@@ -141,10 +141,12 @@ impl Family {
         } else {
             let known = self.known(lines, contents, &apart);
             let is_known = |node: NodeIndex| known[node].clone();
+            let twins = self.twins(contents, &known);
             // bounded: by the lines of the component.
             let mut counts = BTreeMap::<Line, usize>::new();
             for line in lines {
-                if line.subject().is_none_or(|node| known[node].is_none()) {
+                let is_open = line.subject().is_none_or(|node| known[node].is_none());
+                if is_open || line.objects().any(|node| twins.contains(&node)) {
                     *counts.entry(line.clone().replace(is_known)).or_default() += 1;
                 }
             }
@@ -162,14 +164,9 @@ impl Family {
                 placed.insert(node);
             }
         }
-        // One generation after the other, so that each parent has its place.
-        let mut nested = self.nested.iter().copied().peekable();
-        while nested.peek().is_some() {
+        for nodes in self.generations(lines, &placed) {
             let mut generation = Vec::new();
-            while let Some(node) = nested.next_if(|node| self.is_ready(*node, lines, &placed)) {
-                let Some(at) = self.parent[node].filter(|_| !placed.contains(&node)) else {
-                    continue;
-                };
+            for (node, at) in nodes {
                 let place = lines[at].render(|other, line| {
                     if other == node {
                         line.push('n');
@@ -189,20 +186,52 @@ impl Family {
             generation.sort_unstable();
             for (.., node) in generation {
                 place(&mut positions, node);
-                placed.insert(node);
             }
         }
         Ok(positions)
     }
 
-    fn is_ready(&self, node: NodeIndex, lines: &[Line], placed: &BTreeSet<NodeIndex>) -> bool {
-        let parent = self.parent[node].and_then(|at| lines[at].subject());
-        parent.is_none_or(|parent| placed.contains(&parent))
+    /// The nested nodes that have no place yet, each with the line that
+    /// mentions it. Those directly below a node with a place come first, then
+    /// the next generation, so each parent has its place before its children.
+    fn generations(
+        &self,
+        lines: &[Line],
+        placed: &BTreeSet<NodeIndex>,
+    ) -> Vec<Vec<(NodeIndex, usize)>> {
+        // bounded: both by the nodes of the component.
+        let mut depth = vec![0; self.parent.len()];
+        let mut generations: Vec<Vec<_>> = Vec::new();
+        for node in self.nested.iter().filter(|node| !placed.contains(node)) {
+            let Some(at) = self.parent[*node] else {
+                continue;
+            };
+            let above = lines[at].subject().map_or(0, |parent| depth[parent]);
+            depth[*node] = above + 1;
+            if generations.len() == above {
+                generations.push(Vec::new());
+            }
+            generations[above].push((*node, at));
+        }
+        generations
+    }
+
+    /// The shared nodes that say the same as a node that is not shared, if it
+    /// is not in `known`. What refers to such a node can be the only
+    /// difference between the two.
+    fn twins(&self, contents: &[Hash], known: &[Option<String>]) -> BTreeSet<NodeIndex> {
+        let single = self.nested.iter().chain(&self.roots);
+        let open = single.filter(|node| known[**node].is_none());
+        let said: BTreeSet<_> = open.map(|node| contents[*node]).collect();
+        let shared = self.shared.iter().copied();
+        shared
+            .filter(|node| said.contains(&contents[*node]))
+            .collect()
     }
 
     /// For each nested node and each root that leads to no shared node which
     /// says the same as another one: a text that says all about it. Its lines
-    /// cannot tell such shared nodes apart.
+    /// can tell such shared nodes apart only through one of [`Self::twins`].
     fn known(&self, lines: &[Line], contents: &[Hash], apart: &[Hash]) -> Vec<Option<String>> {
         let mut counts = BTreeMap::<Hash, usize>::new();
         for node in &self.shared {
