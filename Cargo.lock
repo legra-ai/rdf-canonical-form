@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "rdf-canonical-form"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "blake3",
  "futures-util",
