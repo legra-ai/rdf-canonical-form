@@ -7,6 +7,7 @@ use {
     super::{
         line::NodeIndex,
         permutations::Permutations,
+        ranks::Ranks,
         rdfc::{Issuer, Rdfc10},
         work::Exhausted,
     },
@@ -122,7 +123,7 @@ impl Call {
             if let Some(node) = path.unexplored.last() {
                 return Ok(Next::Explore(*node, path.issuer.clone()));
             }
-            group.end_path();
+            group.end_path(graph.ranks);
         } else if let Some(nodes) = group.permutations.next() {
             let best = group.chosen.as_ref().map(|(path, _)| &**path);
             group.path = Path::start(graph, nodes, &self.issuer, best)?;
@@ -174,14 +175,18 @@ impl Call {
 
 impl Group {
     /// Keep the path if it is the smallest.
-    fn end_path(&mut self) {
-        if let Some(path) = self.path.take()
-            && self
-                .chosen
-                .as_ref()
-                .is_none_or(|(best, _)| path.text < *best)
-        {
-            self.chosen = Some((path.text, path.issuer));
+    fn end_path(&mut self, ranks: &Ranks) {
+        let Some(Path { text, issuer, .. }) = self.path.take() else {
+            return;
+        };
+        let is_smallest = self.chosen.as_ref().is_none_or(|(best, chosen)| {
+            let by_text = text.cmp(best);
+            by_text
+                .then_with(|| ranks.compare(&issuer.order, &chosen.order))
+                .is_lt()
+        });
+        if is_smallest {
+            self.chosen = Some((text, issuer));
         }
     }
 }

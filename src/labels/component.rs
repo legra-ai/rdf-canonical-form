@@ -6,6 +6,7 @@ use {
         content::{ContentDigests, Hash},
         family::Family,
         line::{Line, NodeIndex, NodeNumbers},
+        ranks::Ranks,
         rdfc::Rdfc10,
         told_apart::ToldApart,
         work::{Exhausted, Work},
@@ -160,21 +161,25 @@ impl Component {
             .collect();
         let distinct: BTreeSet<_> = nodes.iter().map(|(number, _)| contents[*number]).collect();
         let is_distinct = distinct.len() == nodes.len();
+        let labelled = nodes.len();
         let mut positions = vec![0; count];
         let mut apart = None;
         if self.which == LabelledNodes::All {
-            positions = Family::of(&lines, count).positions(&lines, &contents, work)?;
+            positions = Family::of(&lines, count, labelled).positions(&lines, &contents, work)?;
         } else if is_distinct {
             // The contents tell all labels apart. The other blank nodes are
             // nested, and two with one content are interchangeable.
             nodes.sort_by_key(|(number, _)| contents[*number]);
+            // Every cycle has a labelled node: one that several statements
+            // refer to, or else `references::cut` gives all its nodes a label.
             let labelled = nodes.iter().map(|(number, _)| *number);
             apart = Some(ToldApart::find(&lines, &contents, labelled, work)?);
             for (position, (number, _)) in nodes.iter().enumerate() {
                 positions[*number] = position;
             }
         } else {
-            for (position, number) in Rdfc10::order(&lines, count, work)?.iter().enumerate() {
+            let order = Rdfc10::order(&lines, count, &Ranks::new(labelled, count), work)?;
+            for (position, number) in order.iter().enumerate() {
                 positions[*number] = position;
             }
         }

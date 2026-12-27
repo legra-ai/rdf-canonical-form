@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod blank_node_labels;
 mod boxed;
 mod comment;
 mod entry;
@@ -22,6 +23,7 @@ mod tree;
 mod vocabulary;
 
 pub use {
+    blank_node_labels::{BlankNodeLabels, LabelledBlankNode, LabelledBlankNodes},
     comment::{Comment, CommentPlace, DocumentPlace, GraphPlace},
     error::{Budget, OrderingError, Reference, References, UnorderedTerm},
     graph::{GraphBlock, OrderedGraph},

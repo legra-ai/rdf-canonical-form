@@ -6,23 +6,49 @@ use {
         datasets::{Dataset, comment},
     },
     proptest::prelude::*,
-    rdf_canonical_form::{CommentPlace, LabellingStage, OrderingLimits, Part},
+    rdf_canonical_form::{BlankNodeLabels, CommentPlace, LabellingStage, OrderingLimits, Part},
     rdf_structural_model::{BlankNodeId, GraphName, Quad, Subject, Term, Triple},
     sort_governor::{SorterConfig, SorterHandle, StaticPressure},
-    std::{collections::BTreeSet, sync::Arc},
+    std::{
+        collections::{BTreeMap, BTreeSet},
+        sync::Arc,
+    },
 };
+
+fn sorter() -> SorterHandle {
+    SorterHandle::spawn(
+        SorterConfig::default(),
+        32,
+        Arc::new(StaticPressure::new(64 * 1024 * 1024, 0)),
+        std::env::temp_dir(),
+    )
+}
+
+/// The quads with the labels that [`BlankNodeLabels`] returns, and how many it
+/// returned.
+async fn with_labels(quads: &[Quad]) -> (Vec<Quad>, usize) {
+    let mut stage = BlankNodeLabels::open(&sorter(), OrderingLimits::default())
+        .await
+        .unwrap();
+    for quad in quads {
+        stage.insert(quad).await.unwrap();
+    }
+    let mut labelled = stage.finish().await.unwrap();
+    let mut labels = BTreeMap::new();
+    let mut count = 0;
+    while let Some(node) = labelled.next().await.unwrap() {
+        assert_eq!(node.labelled.scope(), &LabellingStage::scope());
+        labels.insert(node.source, node.labelled);
+        count += 1;
+    }
+    (renamed(quads, &mut |node| labels[node].clone()), count)
+}
 
 struct Labelled(Vec<Part>);
 
 impl Labelled {
     async fn of(parts: impl IntoIterator<Item = Part>) -> Self {
-        let sorter = SorterHandle::spawn(
-            SorterConfig::default(),
-            32,
-            Arc::new(StaticPressure::new(64 * 1024 * 1024, 0)),
-            std::env::temp_dir(),
-        );
-        let mut stage = LabellingStage::new(sorter, OrderingLimits::default());
+        let mut stage = LabellingStage::new(sorter(), OrderingLimits::default());
         let mut done = Vec::new();
         for part in parts {
             done.extend(stage.insert(part).await.unwrap());
@@ -96,9 +122,15 @@ fn term(term: &Term) -> String {
 
 /// The same quads as if they were read from a document.
 fn as_source(quads: &[Quad]) -> Vec<Quad> {
-    let rename = &mut |node: &BlankNodeId<String>| {
+    renamed(quads, &mut |node| {
         BlankNodeId::try_new(Graph::iri("urn:again"), node.label().to_owned()).unwrap()
-    };
+    })
+}
+
+fn renamed(
+    quads: &[Quad],
+    rename: &mut dyn FnMut(&BlankNodeId<String>) -> BlankNodeId<String>,
+) -> Vec<Quad> {
     let quads = quads.iter().cloned().map(|quad| {
         let (triple, graph) = quad.into_parts();
         let triple = Graph::renamed(triple, rename);
@@ -109,6 +141,20 @@ fn as_source(quads: &[Quad]) -> Vec<Quad> {
         Quad::new(triple, graph)
     });
     quads.collect()
+}
+
+/// The scope of the labels is no exception: nothing is renamed in place.
+#[tokio::test]
+async fn labels_can_be_labelled_again() {
+    let dataset = Dataset::parse(&[
+        ("", "_:x", "urn:q", "_:y"),
+        ("", "_:z", "urn:q", "_:y"),
+        ("", "_:y", "urn:q", "urn:1"),
+        ("", "urn:a", "urn:q", "urn:1"),
+    ]);
+    let (once, count) = with_labels(&dataset.quads).await;
+    assert_eq!(count, 3);
+    assert_eq!(with_labels(&once).await, (once, 3));
 }
 
 #[tokio::test]
@@ -316,6 +362,11 @@ proptest! {
             (one, other, again)
         });
         prop_assert_eq!(one.lines(), other);
+        // The labels alone are the same ones.
+        for quads in [&dataset.quads, &shuffled.quads] {
+            let (labelled, _) = runtime.block_on(with_labels(quads));
+            prop_assert_eq!(labelled.iter().map(line).collect::<BTreeSet<_>>(), one.lines());
+        }
         let lines = |quads: &[Quad]| quads.iter().map(line).collect::<BTreeSet<_>>();
         prop_assert_eq!(lines(&one.quads()), lines(&again));
         let distinct: BTreeSet<_> = dataset.quads.iter().map(line).collect();

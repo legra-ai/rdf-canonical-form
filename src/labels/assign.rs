@@ -26,7 +26,7 @@ use {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct LabelRow {
     pub(super) node: NodeDigest,
-    pub(super) label: String,
+    pub(crate) label: String,
 }
 
 /// Something about a blank node, ordered by that node.
@@ -107,6 +107,10 @@ impl Labels {
             sorter: sorter.clone(),
             limits,
         })
+    }
+
+    pub(crate) const fn sorter(&self) -> &SorterHandle {
+        &self.sorter
     }
 
     /// Add a statement. One without blank nodes makes no difference.
@@ -307,7 +311,7 @@ impl Labels {
     }
 
     /// The blank node to write for a label.
-    pub(super) fn node(label: String) -> BlankNodeId<String> {
+    pub(crate) fn node(label: String) -> BlankNodeId<String> {
         LabelScope::node(label)
     }
 }

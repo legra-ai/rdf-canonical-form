@@ -4,6 +4,7 @@ use {
     super::{
         content::{ContentDigests, Hash},
         line::{Line, NodeIndex},
+        ranks::Ranks,
         rdfc::Rdfc10,
         told_apart::ToldApart,
         work::{Exhausted, Work},
@@ -27,10 +28,11 @@ pub(super) struct Family {
     roots: Vec<NodeIndex>,
     /// All others.
     shared: Vec<NodeIndex>,
+    ranks: Ranks,
 }
 
 impl Family {
-    pub(super) fn of(lines: &[Line], count: usize) -> Self {
+    pub(super) fn of(lines: &[Line], count: usize, labelled: usize) -> Self {
         // bounded: as the nodes.
         let mut references = vec![0_usize; count];
         let mut parent = vec![None; count];
@@ -65,6 +67,12 @@ impl Family {
             nested.append(&mut children[node]);
             at += 1;
         }
+        let mut ranks = Ranks::new(labelled, count);
+        for node in nested.iter().rev() {
+            if let Some(subject) = parent[*node].and_then(|at: usize| lines[at].subject()) {
+                ranks.nest(*node, subject);
+            }
+        }
         let (roots, shared) = (0..count)
             .filter(|node| parent[*node].is_none())
             .partition(|node| references[*node] == 0);
@@ -73,6 +81,7 @@ impl Family {
             nested,
             roots,
             shared,
+            ranks,
         }
     }
 
@@ -101,7 +110,7 @@ impl Family {
     }
 
     /// The place of every blank node. It depends on the source only for nodes
-    /// that are interchangeable: then the one with the lower number is first.
+    /// that are interchangeable: then the one with the lower rank is first.
     pub(super) fn positions(
         self,
         lines: &[Line],
@@ -114,6 +123,8 @@ impl Family {
             positions[node] = next;
             next += 1;
         };
+        // Every cycle has a shared node: `cut_cycles` leaves no node of a cycle
+        // with a parent, and none of them is a root.
         let apart = ToldApart::find(lines, contents, self.shared.iter().copied(), work)?;
         let distinct: BTreeSet<_> = self.shared.iter().map(|node| contents[*node]).collect();
         // bounded: by the nodes of the component.
@@ -121,7 +132,7 @@ impl Family {
         if distinct.len() == self.shared.len() {
             for nodes in [&self.shared, &self.roots] {
                 let mut nodes = nodes.clone();
-                nodes.sort_by_key(|node| (contents[*node], apart[*node], *node));
+                nodes.sort_by_key(|node| (contents[*node], apart[*node], self.ranks.get(*node)));
                 for node in nodes {
                     place(&mut positions, node);
                     placed.insert(node);
@@ -141,9 +152,9 @@ impl Family {
                 .into_iter()
                 .map(|(line, count)| line.times(count))
                 .collect();
-            let order = Rdfc10::order(&rest, contents.len(), work)?;
+            let order = Rdfc10::order(&rest, contents.len(), &self.ranks, work)?;
             let mut roots = self.roots.clone();
-            roots.sort_by_key(|node| (contents[*node], apart[*node], *node));
+            roots.sort_by_key(|node| (contents[*node], apart[*node], self.ranks.get(*node)));
             let first = order.into_iter().filter(|node| known[*node].is_none());
             let roots = roots.into_iter().filter(|node| known[*node].is_some());
             for node in first.chain(roots) {
@@ -163,11 +174,17 @@ impl Family {
                     if other == node {
                         line.push('n');
                     } else {
-                        line.push_str(&positions[other].to_string());
+                        line.push_str(&self.ranks.write(positions[other]));
                     }
                 });
                 work.charge(place.len())?;
-                generation.push((place, contents[node], apart[node], node));
+                generation.push((
+                    place,
+                    contents[node],
+                    apart[node],
+                    self.ranks.get(node),
+                    node,
+                ));
             }
             generation.sort_unstable();
             for (.., node) in generation {

@@ -10,6 +10,7 @@ use {
     super::{
         explore::Exploration,
         line::{Line, Mention, NodeIndex},
+        ranks::Ranks,
         work::{Exhausted, Work},
     },
     sha2::{Digest as _, Sha256},
@@ -60,15 +61,18 @@ pub(super) struct Rdfc10<'a> {
     pub(super) lines_of: Vec<Vec<usize>>,
     first_degree: Vec<String>,
     pub(super) canonical: Issuer,
+    pub(super) ranks: &'a Ranks,
     pub(super) work: &'a mut Work,
 }
 
 impl<'a> Rdfc10<'a> {
     /// The blank nodes of `lines`, of which there are `nodes`, in the order
-    /// of their canonical identifiers `c14n0`, `c14n1` and so on.
+    /// of their canonical identifiers `c14n0`, `c14n1` and so on. If
+    /// nothing tells two of them apart, `ranks` decides.
     pub(super) fn order(
         lines: &'a [Line],
         nodes: usize,
+        ranks: &'a Ranks,
         work: &'a mut Work,
     ) -> Result<Vec<NodeIndex>, Exhausted> {
         let mut lines_of = vec![Vec::new(); nodes];
@@ -85,6 +89,7 @@ impl<'a> Rdfc10<'a> {
             lines_of,
             first_degree: Vec::with_capacity(nodes),
             canonical: Issuer::new("c14n"),
+            ranks,
             work,
         };
         for node in 0..nodes {
@@ -116,7 +121,10 @@ impl<'a> Rdfc10<'a> {
                 issuer.issue(node);
                 explored.push(Exploration::run(self, node, issuer)?);
             }
-            explored.sort_by(|left, right| left.hash.cmp(&right.hash));
+            explored.sort_by(|left, right| {
+                let by_hash = left.hash.cmp(&right.hash);
+                by_hash.then_with(|| self.ranks.compare(&left.issuer.order, &right.issuer.order))
+            });
             for node in explored.into_iter().flat_map(|it| it.issuer.order) {
                 self.canonical.issue(node);
             }

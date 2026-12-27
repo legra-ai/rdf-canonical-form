@@ -3,6 +3,7 @@
 use {
     super::{
         line::{Line, NodeNumbers},
+        ranks::Ranks,
         rdfc::Rdfc10,
         work::{Exhausted, Work},
     },
@@ -104,7 +105,8 @@ fn canonical(input: &str, work: usize) -> Result<String, Exhausted> {
         .map(|line| Quad::line(line, &mut numbers))
         .collect();
     let lines: Vec<_> = lines.into_iter().collect();
-    let order = Rdfc10::order(&lines, numbers.len(), &mut Work::new(work))?;
+    let ranks = Ranks::new(numbers.len(), numbers.len());
+    let order = Rdfc10::order(&lines, numbers.len(), &ranks, &mut Work::new(work))?;
     let mut names = vec![0; order.len()];
     for (name, node) in order.into_iter().enumerate() {
         names[node] = name;

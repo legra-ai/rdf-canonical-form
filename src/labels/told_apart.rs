@@ -15,8 +15,8 @@ use {
 /// are equal.
 ///
 /// This finds a digest for every node that is not marked, in which a marked
-/// node counts as another one than a node that is not. All that refer to each
-/// other in a cycle have a marked node among them.
+/// node counts as another one than a node that is not. Every cycle of nodes that
+/// refer to each other must have a marked node.
 pub(super) struct ToldApart<'a> {
     lines: &'a [Line],
     /// The lines about each blank node.
@@ -25,6 +25,8 @@ pub(super) struct ToldApart<'a> {
     contents: &'a [Hash],
     is_marked: Vec<bool>,
     digests: Vec<Option<Hash>>,
+    /// The nodes that wait for the digests of those that they refer to.
+    is_waiting: Vec<bool>,
 }
 
 impl<'a> ToldApart<'a> {
@@ -60,6 +62,7 @@ impl<'a> ToldApart<'a> {
             about,
             contents,
             digests: digests.collect(),
+            is_waiting: vec![false; contents.len()],
             is_marked,
         };
         for node in 0..contents.len() {
@@ -81,6 +84,12 @@ impl<'a> ToldApart<'a> {
             }
             if is_ready {
                 self.digests[node] = Some(self.hash(node, work)?);
+                continue;
+            }
+            // Each node waits once, so this ends also if a cycle has no marked
+            // node. One of the cycle then counts by its content alone.
+            if std::mem::replace(&mut self.is_waiting[node], true) {
+                debug_assert!(false, "a cycle without a marked node");
                 continue;
             }
             path.push((node, true));
