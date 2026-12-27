@@ -26,7 +26,7 @@ fn sorter() -> SorterHandle {
 
 /// The quads with the labels that [`BlankNodeLabels`] returns, and how many it
 /// returned.
-async fn with_labels(quads: &[Quad]) -> (Vec<Quad>, usize) {
+pub async fn with_labels(quads: &[Quad]) -> (Vec<Quad>, usize) {
     let mut stage = BlankNodeLabels::open(&sorter(), OrderingLimits::default())
         .await
         .unwrap();
@@ -41,7 +41,9 @@ async fn with_labels(quads: &[Quad]) -> (Vec<Quad>, usize) {
         labels.insert(node.source, node.labelled);
         count += 1;
     }
-    (renamed(quads, &mut |node| labels[node].clone()), count)
+    // A helper node has no label.
+    let rename = &mut |node: &BlankNodeId<String>| labels.get(node).unwrap_or(node).clone();
+    (renamed(quads, rename), count)
 }
 
 struct Labelled(Vec<Part>);
@@ -127,7 +129,7 @@ fn as_source(quads: &[Quad]) -> Vec<Quad> {
     })
 }
 
-fn renamed(
+pub fn renamed(
     quads: &[Quad],
     rename: &mut dyn FnMut(&BlankNodeId<String>) -> BlankNodeId<String>,
 ) -> Vec<Quad> {

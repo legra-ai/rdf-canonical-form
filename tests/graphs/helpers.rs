@@ -1,12 +1,20 @@
 //! Labels for data that is no RDF: helper nodes stand for its facts.
 
 use {
-    super::common::{Graph, Random},
+    super::{
+        common::{Graph, Random},
+        datasets::Dataset,
+        labels::{renamed, with_labels},
+    },
     proptest::prelude::*,
     rdf_canonical_form::{BlankNodeLabels, OrderingLimits},
     rdf_structural_model::{BlankNodeId, GraphName, Quad, Subject, Term, Triple},
     sort_governor::{SorterConfig, SorterHandle, StaticPressure},
-    std::{collections::BTreeMap, sync::Arc},
+    std::{
+        collections::{BTreeMap, BTreeSet},
+        hash::{DefaultHasher, Hash, Hasher},
+        sync::Arc,
+    },
 };
 
 /// Facts about things that have no name. The order of the things in it
@@ -125,6 +133,161 @@ impl Facts {
     }
 }
 
+/// Statements in which some blank nodes are helpers.
+struct Helped(Dataset);
+
+impl Helped {
+    /// Every node whose label starts with one of `helpers` becomes a helper.
+    fn new(mut dataset: Dataset, helpers: &[String]) -> Self {
+        let scope = BlankNodeLabels::helper_scope();
+        dataset.quads = renamed(&dataset.quads, &mut |node| {
+            if helpers.iter().any(|it| node.label().starts_with(it)) {
+                BlankNodeId::try_new(scope.clone(), node.label().to_owned()).unwrap()
+            } else {
+                node.clone()
+            }
+        });
+        Self(dataset)
+    }
+
+    fn parse(statements: &[(&str, &str, &str)]) -> Self {
+        let statements: Vec<_> = statements
+            .iter()
+            .map(|(s, p, o)| ("", *s, *p, *o))
+            .collect();
+        Self::new(Dataset::parse(&statements), &["h".to_owned()])
+    }
+
+    fn random(random: &mut Random) -> Self {
+        let (dataset, names) = if random.below(2) == 0 {
+            let names = (0..8).map(|n| format!("leaf{n}"));
+            let names = names.chain(["parent".to_owned(), "top".to_owned()]);
+            (Dataset::alike(random), names.collect::<Vec<_>>())
+        } else {
+            let statements = 1 + random.below(10);
+            let names = (0..5).map(|n| format!("n{n}")).collect();
+            (Dataset::random(random, statements), names)
+        };
+        let names = names.into_iter().filter(|_| random.below(2) == 0);
+        let helpers: Vec<_> = names.collect();
+        Self::new(dataset, &helpers)
+    }
+
+    /// The statements with their labels, whatever the names of the helpers.
+    async fn labelled(&self) -> (Vec<Quad>, Vec<u64>) {
+        let (quads, _) = with_labels(&self.0.quads).await;
+        let shape = Self::shape(&quads);
+        (quads, shape)
+    }
+
+    fn hash(value: impl Hash) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// A number for each statement, from the labels and from the statements
+    /// around it. The names of the helpers make no difference.
+    fn shape(quads: &[Quad]) -> Vec<u64> {
+        let mut nodes = BTreeMap::new();
+        let mut statements = BTreeSet::new();
+        for quad in quads {
+            let subject = match quad.triple().subject() {
+                Subject::BlankNode(node) => Ok(node.clone()),
+                other => Err(format!("{other:?}")),
+            };
+            let object = match quad.triple().object() {
+                Term::BlankNode(node) => Ok(node.clone()),
+                other => Err(format!("{other:?}")),
+            };
+            let graph = match quad.graph() {
+                GraphName::BlankNode(node) => Ok(node.clone()),
+                other => Err(format!("{other:?}")),
+            };
+            let terms = [subject, object, graph];
+            for node in terms.iter().flatten() {
+                let is_helper = *node.scope() == BlankNodeLabels::helper_scope();
+                let color = (!is_helper).then(|| node.label().to_owned());
+                nodes.insert(node.clone(), Self::hash(color));
+            }
+            statements.insert((quad.triple().predicate().to_string(), terms));
+        }
+        let color = |nodes: &BTreeMap<_, u64>, term: &Result<_, String>| match term {
+            Ok(node) => nodes[node],
+            Err(text) => Self::hash(text),
+        };
+        for _ in 0..12 {
+            let next = nodes.iter().map(|(node, old)| {
+                let mut around = Vec::new();
+                for (property, terms) in &statements {
+                    let colors: Vec<_> = terms.iter().map(|it| color(&nodes, it)).collect();
+                    for (place, term) in terms.iter().enumerate() {
+                        if term.as_ref() == Ok(node) {
+                            around.push(Self::hash((place, property, &colors)));
+                        }
+                    }
+                }
+                around.sort_unstable();
+                (node.clone(), Self::hash((old, around)))
+            });
+            nodes = next.collect();
+        }
+        let statements = statements.iter().map(|(property, terms)| {
+            let colors: Vec<_> = terms.iter().map(|it| color(&nodes, it)).collect();
+            Self::hash((property, colors))
+        });
+        let mut statements: Vec<_> = statements.collect();
+        statements.sort_unstable();
+        statements
+    }
+
+    async fn check(&self, random: &mut Random) {
+        let (quads, expected) = self.labelled().await;
+        for _ in 0..4 {
+            let shuffled = Self(self.0.shuffled(random));
+            assert_eq!(shuffled.labelled().await.1, expected, "{:#?}", self.0.quads);
+        }
+        // The labels are there already, and stay.
+        let (again, _) = with_labels(&quads).await;
+        assert_eq!(again, quads);
+    }
+}
+
+/// `x1` and `x2` say nothing, and neither do the helpers beside them.
+#[tokio::test]
+async fn a_helper_differs_from_a_node_that_says_the_same() {
+    let random = &mut Random::new(1);
+    let two = [
+        ("_:hr1", "urn:1", "_:x1"),
+        ("_:hr1", "urn:2", "_:h1"),
+        ("_:hr2", "urn:1", "_:h2"),
+        ("_:hr2", "urn:2", "_:x2"),
+    ];
+    Helped::parse(&two).check(random).await;
+    // The same in one component.
+    let connected = [("_:top", "urn:1", "_:hr1"), ("_:top", "urn:1", "_:hr2")];
+    let one: Vec<_> = two.into_iter().chain(connected).collect();
+    Helped::parse(&one).check(random).await;
+}
+
+/// `hs` is shared in both components, but not in the same places.
+#[tokio::test]
+async fn a_shared_helper_differs_from_equal_helpers() {
+    let random = &mut Random::new(2);
+    let statements = [
+        ("_:x1", "_:hs1", "_:ha1", "_:hs1"),
+        ("_:x2", "_:hs1", "_:hb1", "_:hc1"),
+        ("_:x3", "_:hs2", "_:ha2", "_:hs2"),
+        ("_:x4", "_:hb2", "_:hs2", "_:hc2"),
+    ];
+    let statements = statements.iter().flat_map(|(subject, one, two, three)| {
+        let objects = [("urn:1", *one), ("urn:2", *two), ("urn:3", *three)];
+        objects.map(|(property, object)| (*subject, property, object))
+    });
+    let statements: Vec<_> = statements.collect();
+    Helped::parse(&statements).check(random).await;
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
 
@@ -148,5 +311,15 @@ proptest! {
                 assert_eq!(before, after);
             }
         });
+    }
+
+    /// The same for any statements: helpers can say anything or nothing, and
+    /// refer to each other.
+    #[test]
+    fn helpers_can_say_anything(seed: u64) {
+        let random = &mut Random::new(seed);
+        let helped = Helped::random(random);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(helped.check(random));
     }
 }
