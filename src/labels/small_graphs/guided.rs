@@ -108,3 +108,31 @@ fn graphs_close_to_an_error() {
         }
     }
 }
+
+/// `p(a, y) with x` and `p(b, x) with y`. Swapping all of `a` with `b` and `x`
+/// with `y` changes nothing, so the labels in the source decide. The helpers
+/// `0` and `1` stand for the two axioms. The search comes to the nodes in an
+/// order that depends on the properties, so this takes all of them.
+#[test]
+fn axioms_that_can_be_swapped() {
+    let names = Names::new();
+    let random = &mut Random(1);
+    let (a, x, y, b) = (2, 3, 4, 5);
+    for code in 0..81 {
+        let [says, first, second, third] = [1, 3, 9, 27].map(|digit| code / digit % 3);
+        let mut edges = vec![
+            (a, says, y, None),
+            (b, says, x, None),
+            (0, first, x, None),
+            (0, second, a, None),
+            (0, third, y, None),
+            (1, first, y, None),
+            (1, second, b, None),
+            (1, third, x, None),
+        ];
+        edges.sort_unstable();
+        let helpers = (0..6).map(|node| node < 2).collect();
+        let graph = Small { helpers, edges };
+        graph.check_both(&names, &random.orders(6));
+    }
+}
