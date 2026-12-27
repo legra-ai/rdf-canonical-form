@@ -183,8 +183,8 @@ impl Component {
     /// - The roots and each generation in [`Family::positions`].
     /// - [`Canonical::first`], for two components.
     ///
-    /// Each says why the rule holds there. The folder `small_graphs` tests it on all small
-    /// graphs.
+    /// Each says why the rule holds there. The folder `small_graphs` tests it on
+    /// all small graphs.
     pub(super) fn places(mut self, work: &mut Work) -> Result<Places, Exhausted> {
         self.number();
         self.add_empty_graphs();
