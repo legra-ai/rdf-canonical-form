@@ -2,10 +2,13 @@
 
 mod climb;
 mod cut;
+#[cfg(test)]
+mod tests;
 
 use {
     crate::{
         DocumentOrder, OrderingError, Reference, References,
+        boxed::Boxed,
         entry::{Entry, Item},
         labels::{Labelled, Labelling},
         row::{AncestorRow, ReferencePlace, ReferenceRow, Referrer},
@@ -38,25 +41,26 @@ impl Referrers {
     ///
     /// Each round replaces the ancestor of a node by the ancestor of that
     /// ancestor, so a chain of `n` nodes takes about `log2(n)` rounds, each
-    /// of which sorts the rows twice.
+    /// of which sorts the rows twice. Each step is made on the heap, once for
+    /// a document.
     pub(crate) async fn resolve(
         sorter: &SorterHandle,
         order: DocumentOrder,
         references: Sorted<ReferenceRow>,
     ) -> Result<Self, OrderingError> {
         let mut labelled = Labelling::open(sorter).await?;
-        let table = Self::parents(sorter, order, references, &mut labelled).await?;
-        let mut table = table.climb(sorter).await?;
+        let table = Boxed::make(|| Self::parents(sorter, order, references, &mut labelled)).await?;
+        let mut table = Boxed::make(|| table.climb(sorter)).await?;
         if table.counts.open > 0 {
             // Every row that is still open leads to a cycle, and its ancestor
             // is on that cycle. Each node of a cycle is the ancestor of one.
             if order == DocumentOrder::RdfToolkit {
-                return Self::first_on_cycle(table).await;
+                return Boxed::make(|| Self::first_on_cycle(table)).await;
             }
-            table = table.cut(sorter, &mut labelled).await?;
-            table = table.climb(sorter).await?;
+            table = Boxed::make(|| table.cut(sorter, &mut labelled)).await?;
+            table = Boxed::make(|| table.climb(sorter)).await?;
         }
-        let (tops, labelled) = labelled.finish(sorter, table.rows).await?;
+        let (tops, labelled) = Boxed::make(|| labelled.finish(sorter, table.rows)).await?;
         Ok(Self::Resolved(Box::new(Places { tops, labelled })))
     }
 
