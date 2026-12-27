@@ -6,6 +6,7 @@ mod entry;
 mod error;
 mod graph;
 mod headers;
+mod invisible;
 mod key;
 mod labelling_stage;
 mod labels;
@@ -24,6 +25,7 @@ pub use {
     comment::{Comment, CommentPlace, DocumentPlace, GraphPlace},
     error::{Budget, OrderingError, Reference, References, UnorderedTerm},
     graph::{GraphBlock, OrderedGraph},
+    invisible::{InvisibleCharacter, InvisibleCharacters},
     labelling_stage::{LabelledDataset, LabellingStage, Part},
     limits::OrderingLimits,
     order::DocumentOrder,

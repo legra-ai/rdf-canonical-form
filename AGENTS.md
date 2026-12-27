@@ -26,6 +26,9 @@ migrations or compatibility paths for hypothetical consumers.
 - The labels of form 1 must not depend on the source: the property tests in
   `tests/graphs/form1.rs` shuffle and rename. `src/labels/rdfc_tests.rs` runs
   the W3C tests of RDFC-1.0.
+- A change to the list `InvisibleCharacters` changes the documents of everyone
+  who uses it. `src/labels/line.rs` must not use it: a line is hashed, and
+  canonical N-Quads has its own list.
 - All library code is async. Nothing that grows with the graph is held in
   memory outside the sorts; a `// bounded:` comment says why a collection is
   small.

@@ -4,7 +4,7 @@ use std::{error::Error, fmt::Write as _, sync::Arc};
 
 use iri_rfc3987::Iri;
 use rdf_canonical_form::{
-    DocumentOrder, NodeId, OrderingLimits, OrderingStage, SubjectTree, Value,
+    DocumentOrder, InvisibleCharacters, NodeId, OrderingLimits, OrderingStage, SubjectTree, Value,
 };
 use rdf_structural_model::{BlankNodeId, Literal, Subject, Term, Triple};
 use sort_governor::{SorterConfig, SorterHandle, StaticPressure};
@@ -23,6 +23,29 @@ fn write_node(text: &mut String, tree: &SubjectTree, node: NodeId) {
         }
     }
     text.push(']');
+}
+
+fn write_text(written: &mut String, mut text: &str) -> std::fmt::Result {
+    while let Some((position, invisible)) = InvisibleCharacters::first_in(text) {
+        let (visible, rest) = text.split_at(position);
+        written.push_str(visible);
+        match invisible.get() {
+            '\t' => written.push_str("\\t"),
+            '\n' => written.push_str("\\n"),
+            '\r' => written.push_str("\\r"),
+            _ => write!(written, "{invisible}")?,
+        }
+        text = &rest[invisible.get().len_utf8()..];
+    }
+    written.push_str(text);
+    Ok(())
+}
+
+#[test]
+fn invisible_characters_are_written_as_codes() {
+    let mut written = String::new();
+    write_text(&mut written, "zero\u{200B}width\nnext line").unwrap();
+    assert_eq!(written, "zero\\u200Bwidth\\nnext line");
 }
 
 fn statements() -> Vec<Triple> {
