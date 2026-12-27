@@ -4,6 +4,7 @@ use {
     super::{
         content::{ContentDigests, Hash},
         line::{Line, NodeIndex},
+        ranks::Ranks,
         rdfc::Rdfc10,
         told_apart::ToldApart,
         work::{Exhausted, Work},
@@ -27,10 +28,11 @@ pub(super) struct Family {
     roots: Vec<NodeIndex>,
     /// All others.
     shared: Vec<NodeIndex>,
+    ranks: Ranks,
 }
 
 impl Family {
-    pub(super) fn of(lines: &[Line], count: usize) -> Self {
+    pub(super) fn of(lines: &[Line], count: usize, labelled: usize) -> Self {
         // bounded: as the nodes.
         let mut references = vec![0_usize; count];
         let mut parent = vec![None; count];
@@ -65,6 +67,12 @@ impl Family {
             nested.append(&mut children[node]);
             at += 1;
         }
+        let mut ranks = Ranks::new(labelled, count);
+        for node in nested.iter().rev() {
+            if let Some(subject) = parent[*node].and_then(|at: usize| lines[at].subject()) {
+                ranks.nest(*node, subject);
+            }
+        }
         let (roots, shared) = (0..count)
             .filter(|node| parent[*node].is_none())
             .partition(|node| references[*node] == 0);
@@ -73,6 +81,7 @@ impl Family {
             nested,
             roots,
             shared,
+            ranks,
         }
     }
 
@@ -101,7 +110,7 @@ impl Family {
     }
 
     /// The place of every blank node. It depends on the source only for nodes
-    /// that are interchangeable: then the one with the lower number is first.
+    /// that are interchangeable: then the one with the lower rank is first.
     pub(super) fn positions(
         self,
         lines: &[Line],
@@ -114,6 +123,8 @@ impl Family {
             positions[node] = next;
             next += 1;
         };
+        // Every cycle has a shared node: `cut_cycles` leaves no node of a cycle
+        // with a parent, and none of them is a root.
         let apart = ToldApart::find(lines, contents, self.shared.iter().copied(), work)?;
         let distinct: BTreeSet<_> = self.shared.iter().map(|node| contents[*node]).collect();
         // bounded: by the nodes of the component.
@@ -121,7 +132,7 @@ impl Family {
         if distinct.len() == self.shared.len() {
             for nodes in [&self.shared, &self.roots] {
                 let mut nodes = nodes.clone();
-                nodes.sort_by_key(|node| (contents[*node], apart[*node], *node));
+                nodes.sort_by_key(|node| (contents[*node], apart[*node], self.ranks.get(*node)));
                 for node in nodes {
                     place(&mut positions, node);
                     placed.insert(node);
@@ -130,10 +141,12 @@ impl Family {
         } else {
             let known = self.known(lines, contents, &apart);
             let is_known = |node: NodeIndex| known[node].clone();
+            let twins = self.twins(contents, &known);
             // bounded: by the lines of the component.
             let mut counts = BTreeMap::<Line, usize>::new();
             for line in lines {
-                if line.subject().is_none_or(|node| known[node].is_none()) {
+                let is_open = line.subject().is_none_or(|node| known[node].is_none());
+                if is_open || line.objects().any(|node| twins.contains(&node)) {
                     *counts.entry(line.clone().replace(is_known)).or_default() += 1;
                 }
             }
@@ -141,9 +154,9 @@ impl Family {
                 .into_iter()
                 .map(|(line, count)| line.times(count))
                 .collect();
-            let order = Rdfc10::order(&rest, contents.len(), work)?;
+            let order = Rdfc10::order(&rest, contents.len(), &self.ranks, work)?;
             let mut roots = self.roots.clone();
-            roots.sort_by_key(|node| (contents[*node], apart[*node], *node));
+            roots.sort_by_key(|node| (contents[*node], apart[*node], self.ranks.get(*node)));
             let first = order.into_iter().filter(|node| known[*node].is_none());
             let roots = roots.into_iter().filter(|node| known[*node].is_some());
             for node in first.chain(roots) {
@@ -151,41 +164,74 @@ impl Family {
                 placed.insert(node);
             }
         }
-        // One generation after the other, so that each parent has its place.
-        let mut nested = self.nested.iter().copied().peekable();
-        while nested.peek().is_some() {
+        for nodes in self.generations(lines, &placed) {
             let mut generation = Vec::new();
-            while let Some(node) = nested.next_if(|node| self.is_ready(*node, lines, &placed)) {
-                let Some(at) = self.parent[node].filter(|_| !placed.contains(&node)) else {
-                    continue;
-                };
+            for (node, at) in nodes {
                 let place = lines[at].render(|other, line| {
                     if other == node {
                         line.push('n');
                     } else {
-                        line.push_str(&positions[other].to_string());
+                        line.push_str(&self.ranks.write(positions[other]));
                     }
                 });
                 work.charge(place.len())?;
-                generation.push((place, contents[node], apart[node], node));
+                generation.push((
+                    place,
+                    contents[node],
+                    apart[node],
+                    self.ranks.get(node),
+                    node,
+                ));
             }
             generation.sort_unstable();
             for (.., node) in generation {
                 place(&mut positions, node);
-                placed.insert(node);
             }
         }
         Ok(positions)
     }
 
-    fn is_ready(&self, node: NodeIndex, lines: &[Line], placed: &BTreeSet<NodeIndex>) -> bool {
-        let parent = self.parent[node].and_then(|at| lines[at].subject());
-        parent.is_none_or(|parent| placed.contains(&parent))
+    /// The nested nodes that have no place yet, each with the line that
+    /// mentions it. Those directly below a node with a place come first, then
+    /// the next generation, so each parent has its place before its children.
+    fn generations(
+        &self,
+        lines: &[Line],
+        placed: &BTreeSet<NodeIndex>,
+    ) -> Vec<Vec<(NodeIndex, usize)>> {
+        // bounded: both by the nodes of the component.
+        let mut depth = vec![0; self.parent.len()];
+        let mut generations: Vec<Vec<_>> = Vec::new();
+        for node in self.nested.iter().filter(|node| !placed.contains(node)) {
+            let Some(at) = self.parent[*node] else {
+                continue;
+            };
+            let above = lines[at].subject().map_or(0, |parent| depth[parent]);
+            depth[*node] = above + 1;
+            if generations.len() == above {
+                generations.push(Vec::new());
+            }
+            generations[above].push((*node, at));
+        }
+        generations
+    }
+
+    /// The shared nodes that say the same as a node that is not shared, if it
+    /// is not in `known`. What refers to such a node can be the only
+    /// difference between the two.
+    fn twins(&self, contents: &[Hash], known: &[Option<String>]) -> BTreeSet<NodeIndex> {
+        let single = self.nested.iter().chain(&self.roots);
+        let open = single.filter(|node| known[**node].is_none());
+        let said: BTreeSet<_> = open.map(|node| contents[*node]).collect();
+        let shared = self.shared.iter().copied();
+        shared
+            .filter(|node| said.contains(&contents[*node]))
+            .collect()
     }
 
     /// For each nested node and each root that leads to no shared node which
     /// says the same as another one: a text that says all about it. Its lines
-    /// cannot tell such shared nodes apart.
+    /// can tell such shared nodes apart only through one of [`Self::twins`].
     fn known(&self, lines: &[Line], contents: &[Hash], apart: &[Hash]) -> Vec<Option<String>> {
         let mut counts = BTreeMap::<Hash, usize>::new();
         for node in &self.shared {

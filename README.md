@@ -31,7 +31,8 @@ comment makes no difference to the order of the statements.
 comes first, and `OrderedGraph::next_graph` goes to each named graph.
 
 `LabellingStage` gives all blank nodes of a dataset such a label, for N-Triples
-and N-Quads, which cannot nest them.
+and N-Quads, which cannot nest them. `BlankNodeLabels` returns the
+labels alone. That is for data with blank nodes that is not RDF.
 
 `InvisibleCharacters` is the list of the characters that a writer for people
 writes as codes such as `\u200B`, because nobody would see them.

@@ -6,23 +6,51 @@ use {
         datasets::{Dataset, comment},
     },
     proptest::prelude::*,
-    rdf_canonical_form::{CommentPlace, LabellingStage, OrderingLimits, Part},
+    rdf_canonical_form::{BlankNodeLabels, CommentPlace, LabellingStage, OrderingLimits, Part},
     rdf_structural_model::{BlankNodeId, GraphName, Quad, Subject, Term, Triple},
     sort_governor::{SorterConfig, SorterHandle, StaticPressure},
-    std::{collections::BTreeSet, sync::Arc},
+    std::{
+        collections::{BTreeMap, BTreeSet},
+        sync::Arc,
+    },
 };
+
+fn sorter() -> SorterHandle {
+    SorterHandle::spawn(
+        SorterConfig::default(),
+        32,
+        Arc::new(StaticPressure::new(64 * 1024 * 1024, 0)),
+        std::env::temp_dir(),
+    )
+}
+
+/// The quads with the labels that [`BlankNodeLabels`] returns, and how many it
+/// returned.
+pub async fn with_labels(quads: &[Quad]) -> (Vec<Quad>, usize) {
+    let mut stage = BlankNodeLabels::open(&sorter(), OrderingLimits::default())
+        .await
+        .unwrap();
+    for quad in quads {
+        stage.insert(quad).await.unwrap();
+    }
+    let mut labelled = stage.finish().await.unwrap();
+    let mut labels = BTreeMap::new();
+    let mut count = 0;
+    while let Some(node) = labelled.next().await.unwrap() {
+        assert_eq!(node.labelled.scope(), &LabellingStage::scope());
+        labels.insert(node.source, node.labelled);
+        count += 1;
+    }
+    // A helper node has no label.
+    let rename = &mut |node: &BlankNodeId<String>| labels.get(node).unwrap_or(node).clone();
+    (renamed(quads, rename), count)
+}
 
 struct Labelled(Vec<Part>);
 
 impl Labelled {
     async fn of(parts: impl IntoIterator<Item = Part>) -> Self {
-        let sorter = SorterHandle::spawn(
-            SorterConfig::default(),
-            32,
-            Arc::new(StaticPressure::new(64 * 1024 * 1024, 0)),
-            std::env::temp_dir(),
-        );
-        let mut stage = LabellingStage::new(sorter, OrderingLimits::default());
+        let mut stage = LabellingStage::new(sorter(), OrderingLimits::default());
         let mut done = Vec::new();
         for part in parts {
             done.extend(stage.insert(part).await.unwrap());
@@ -96,9 +124,15 @@ fn term(term: &Term) -> String {
 
 /// The same quads as if they were read from a document.
 fn as_source(quads: &[Quad]) -> Vec<Quad> {
-    let rename = &mut |node: &BlankNodeId<String>| {
+    renamed(quads, &mut |node| {
         BlankNodeId::try_new(Graph::iri("urn:again"), node.label().to_owned()).unwrap()
-    };
+    })
+}
+
+pub fn renamed(
+    quads: &[Quad],
+    rename: &mut dyn FnMut(&BlankNodeId<String>) -> BlankNodeId<String>,
+) -> Vec<Quad> {
     let quads = quads.iter().cloned().map(|quad| {
         let (triple, graph) = quad.into_parts();
         let triple = Graph::renamed(triple, rename);
@@ -109,6 +143,20 @@ fn as_source(quads: &[Quad]) -> Vec<Quad> {
         Quad::new(triple, graph)
     });
     quads.collect()
+}
+
+/// The scope of the labels is no exception: nothing is renamed in place.
+#[tokio::test]
+async fn labels_can_be_labelled_again() {
+    let dataset = Dataset::parse(&[
+        ("", "_:x", "urn:q", "_:y"),
+        ("", "_:z", "urn:q", "_:y"),
+        ("", "_:y", "urn:q", "urn:1"),
+        ("", "urn:a", "urn:q", "urn:1"),
+    ]);
+    let (once, count) = with_labels(&dataset.quads).await;
+    assert_eq!(count, 3);
+    assert_eq!(with_labels(&once).await, (once, 3));
 }
 
 #[tokio::test]
@@ -297,6 +345,52 @@ async fn equal_comments_all_stay() {
     assert_eq!(offsets, [expected, beside].concat());
 }
 
+/// The labels are the same for many orders and names in the source.
+async fn has_one_set_of_labels(statements: &[(&str, &str, &str, &str)]) {
+    let dataset = Dataset::parse(statements);
+    let lines = Labelled::of_dataset(&dataset).await.lines();
+    let random = &mut Random::new(3);
+    for _ in 0..40 {
+        let shuffled = dataset.shuffled(random);
+        assert_eq!(Labelled::of_dataset(&shuffled).await.lines(), lines);
+    }
+}
+
+/// `x` and `y` say the same, and so do the graphs that they are in. Only `r`
+/// makes a difference, by referring to `y`.
+#[tokio::test]
+async fn what_refers_to_a_node_can_tell_others_apart() {
+    has_one_set_of_labels(&[
+        ("_:g1", "_:x", "urn:p", "_:y"),
+        ("_:g2", "_:y", "urn:p", "_:x"),
+        ("urn:g", "_:r", "urn:p", "_:y"),
+    ])
+    .await;
+}
+
+/// The nodes under `a`, `b` and `d` say nothing. Those of `d` are one step
+/// further from a node with a place, wherever `d` is in the source.
+#[tokio::test]
+async fn nested_nodes_have_one_order() {
+    let parents = [
+        ("_:a", ["_:a0", "_:two", "_:one"]),
+        ("_:b", ["_:two", "_:two", "_:b2"]),
+        ("_:c", ["_:one", "_:one", "_:q"]),
+        ("_:d", ["_:d0", "_:d1", "_:q"]),
+    ];
+    let properties = ["urn:p0", "urn:p1", "urn:p2"];
+    let mut statements = vec![
+        ("", "_:q", "urn:p", "urn:a"),
+        ("", "_:top1", "urn:p", "_:a"),
+        ("", "_:top2", "urn:p", "_:d"),
+    ];
+    for (parent, objects) in parents {
+        let objects = properties.into_iter().zip(objects);
+        statements.extend(objects.map(|(property, object)| ("", parent, property, object)));
+    }
+    has_one_set_of_labels(&statements).await;
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
@@ -316,6 +410,11 @@ proptest! {
             (one, other, again)
         });
         prop_assert_eq!(one.lines(), other);
+        // The labels alone are the same ones.
+        for quads in [&dataset.quads, &shuffled.quads] {
+            let (labelled, _) = runtime.block_on(with_labels(quads));
+            prop_assert_eq!(labelled.iter().map(line).collect::<BTreeSet<_>>(), one.lines());
+        }
         let lines = |quads: &[Quad]| quads.iter().map(line).collect::<BTreeSet<_>>();
         prop_assert_eq!(lines(&one.quads()), lines(&again));
         let distinct: BTreeSet<_> = dataset.quads.iter().map(line).collect();

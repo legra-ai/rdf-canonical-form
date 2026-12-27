@@ -12,7 +12,7 @@ use {
 pub(crate) struct NodeDigest(#[serde(with = "serde_bytes")] [u8; 32]);
 
 impl NodeDigest {
-    pub(super) fn of(node: &BlankNodeId<String>) -> Self {
+    pub(crate) fn of(node: &BlankNodeId<String>) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&(node.scope().as_str().len() as u64).to_le_bytes());
         hasher.update(node.scope().as_str().as_bytes());

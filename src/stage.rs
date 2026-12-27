@@ -294,7 +294,7 @@ impl OrderingStage {
     }
 
     /// Triple terms are visited recursively from here on.
-    fn check_depth(triple: &Triple) -> Result<(), OrderingError> {
+    pub(crate) fn check_depth(triple: &Triple) -> Result<(), OrderingError> {
         let mut depth = NestingDepth::ROOT;
         let mut object = triple.object();
         while let Term::Triple(nested) = object {

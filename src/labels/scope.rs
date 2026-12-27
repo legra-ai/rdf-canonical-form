@@ -17,6 +17,17 @@ impl LabelScope {
         Iri::parse(Self::IRI).expect("a constant IRI").into()
     }
 
+    const HELPERS: &'static str = "urn:rdf-canonical-form:helper";
+
+    /// Whether this blank node gets no label itself.
+    pub(crate) fn has_helper(node: &BlankNodeId<String>) -> bool {
+        node.scope().as_str() == Self::HELPERS
+    }
+
+    pub(crate) fn helpers() -> Iri<String> {
+        Iri::parse(Self::HELPERS).expect("a constant IRI").into()
+    }
+
     pub(super) fn node(label: String) -> BlankNodeId<String> {
         BlankNodeId::try_new(Self::iri(), label).expect("labels are letters and digits")
     }

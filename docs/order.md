@@ -95,6 +95,16 @@ that several statements refer to, and then from the place that refers to each
 of the others. It depends on the dataset alone, as above. This stage does not
 order the statements.
 
+`BlankNodeLabels` finds the same labels and returns each blank node with its
+label, without the statements. Use it for data that has blank nodes but is not
+RDF: say with statements what tells them apart. A blank node gets its label
+from the statements that have it as subject. All others only connect it, and can
+change no more than the number at the end.
+
+Such data often needs a blank node for each of its facts, which is not in the
+data. Give it the scope of `BlankNodeLabels::helper_scope`: it gets no label,
+and is not returned.
+
 # The order of rdf-toolkit
 
 The order is that of the EDM Council's
