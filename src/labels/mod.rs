@@ -14,6 +14,7 @@ mod permutations;
 mod rdfc;
 mod relabel;
 mod scope;
+mod told_apart;
 mod work;
 
 pub(crate) use {

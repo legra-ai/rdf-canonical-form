@@ -66,6 +66,8 @@ struct RankKey {
     content: Hash,
     #[serde(with = "serde_bytes")]
     component: Hash,
+    #[serde(with = "serde_bytes")]
+    apart: Hash,
     first: Option<SourceLabel>,
     group: NodeDigest,
     position: u64,
@@ -259,6 +261,7 @@ impl Labels {
                 let key = RankKey {
                     content: placed.content,
                     component: canonical.digest,
+                    apart: canonical.apart,
                     first: canonical.first.clone(),
                     group,
                     position: placed.position,
