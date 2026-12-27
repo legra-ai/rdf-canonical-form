@@ -42,6 +42,33 @@ impl Dataset {
         }
     }
 
+    /// Parents that refer to the same few properties, over nodes of which most
+    /// say nothing. So most nodes say the same as another one, and some of
+    /// them are shared.
+    pub fn alike(random: &mut Random) -> Self {
+        let leaves = 2 + random.below(6);
+        let mut quads = Vec::new();
+        for parent in 0..2 + random.below(3) {
+            for property in 0..3 {
+                let property = format!("urn:p{property}");
+                let leaf = format!("_:leaf{}", random.below(leaves));
+                quads.push((format!("_:parent{parent}"), property, leaf));
+            }
+        }
+        for leaf in 0..random.below(3) {
+            quads.push((format!("_:leaf{leaf}"), "urn:p".into(), "urn:a".into()));
+        }
+        for parent in 0..random.below(3) {
+            let object = format!("_:parent{parent}");
+            quads.push((format!("_:top{parent}"), "urn:p".into(), object));
+        }
+        let quads: Vec<_> = quads
+            .iter()
+            .map(|(s, p, o)| ("", s.as_str(), p.as_str(), o.as_str()))
+            .collect();
+        Self::parse(&quads)
+    }
+
     pub fn random(random: &mut Random, statements: usize) -> Self {
         let graphs = ["", "urn:g", "urn:h", "_:n0", "_:n1"];
         let mut quads = Vec::new();
@@ -374,6 +401,20 @@ async fn nodes_that_only_their_graphs_tell_apart() {
     }
 }
 
+/// Two groups of nodes with one label that differ only in whether a node with
+/// that label is the one that another node refers to.
+#[tokio::test]
+async fn groups_that_only_a_shared_node_tells_apart() {
+    for seed in [18_010_408_099_970_129_653, 1_159_971_123_481_456_052] {
+        let random = &mut Random::new(seed);
+        let dataset = Dataset::alike(random);
+        let expected = dataset.order().await;
+        for _ in 0..20 {
+            assert_eq!(dataset.shuffled(random).order().await, expected);
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
@@ -388,5 +429,17 @@ proptest! {
             (dataset.order().await, shuffled.order().await)
         });
         prop_assert_eq!(one, other);
+    }
+
+    /// The same when most nodes can be told apart only by what refers to them.
+    #[test]
+    fn equal_nodes_have_one_order(seed: u64) {
+        let random = &mut Random::new(seed);
+        let dataset = Dataset::alike(random);
+        let shuffled = dataset.shuffled(random);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            assert_eq!(dataset.order().await, shuffled.order().await);
+        });
     }
 }

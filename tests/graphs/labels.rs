@@ -176,6 +176,51 @@ async fn equal_nodes_take_no_time() {
     }
 }
 
+/// A node that several statements refer to, and others that say the same but
+/// are used once. What refers to the first is not what refers to the others.
+#[tokio::test]
+async fn a_shared_node_differs_from_equal_nodes() {
+    let below = |prefix: &str| {
+        // The node `x` is shared, and the others are not.
+        let nodes = [("h", "x", "y", "x"), ("i", "z", "x", "w")];
+        let statements = nodes.map(|(subject, one, two, three)| {
+            let names = [subject, one, two, three].map(|name| format!("_:{prefix}{name}"));
+            let object = |at: usize, property| ("", names[0].clone(), property, names[at].clone());
+            [object(1, "urn:1"), object(2, "urn:2"), object(3, "urn:3")]
+        });
+        statements.concat()
+    };
+    let parse = |statements: Vec<(&'static str, String, &'static str, String)>| {
+        let statements: Vec<_> = statements
+            .iter()
+            .map(|(g, s, p, o)| (*g, s.as_str(), *p, o.as_str()))
+            .collect();
+        Dataset::parse(&statements)
+    };
+    let mut nested = below("");
+    nested
+        .extend(["h", "i"].map(|name| ("", format!("_:top{name}"), "urn:4", format!("_:{name}"))));
+    let mut beside_a_cycle = below("");
+    for (one, other) in [("c", "d"), ("d", "c")] {
+        beside_a_cycle.push(("", format!("_:{one}"), "urn:4", format!("_:{other}")));
+        beside_a_cycle.push(("", format!("_:{one}"), "urn:5", "_:e".into()));
+    }
+    beside_a_cycle.push(("", "_:x".into(), "urn:5", "urn:a".into()));
+    for name in ["y", "z", "w"] {
+        beside_a_cycle.push(("", format!("_:{name}"), "urn:5", "urn:a".into()));
+    }
+    beside_a_cycle.push(("", "_:h".into(), "urn:6", "_:c".into()));
+    beside_a_cycle.push(("", "_:i".into(), "urn:6", "_:c".into()));
+    for statements in [below(""), nested, beside_a_cycle] {
+        let dataset = parse(statements);
+        let expected = Labelled::of_dataset(&dataset).await.lines();
+        for seed in 0..20 {
+            let shuffled = dataset.shuffled(&mut Random::new(seed));
+            assert_eq!(Labelled::of_dataset(&shuffled).await.lines(), expected);
+        }
+    }
+}
+
 /// Only comments tell these nodes apart, and they keep their node.
 #[tokio::test]
 async fn comments_go_with_their_nodes() {
@@ -275,5 +320,18 @@ proptest! {
         prop_assert_eq!(lines(&one.quads()), lines(&again));
         let distinct: BTreeSet<_> = dataset.quads.iter().map(line).collect();
         prop_assert_eq!(one.lines().len(), distinct.len());
+    }
+
+    /// The same when most nodes can be told apart only by what refers to them.
+    #[test]
+    fn equal_nodes_have_one_set_of_labels(seed: u64) {
+        let random = &mut Random::new(seed);
+        let dataset = Dataset::alike(random);
+        let shuffled = dataset.shuffled(random);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let lines = Labelled::of_dataset(&dataset).await.lines();
+            assert_eq!(Labelled::of_dataset(&shuffled).await.lines(), lines);
+        });
     }
 }

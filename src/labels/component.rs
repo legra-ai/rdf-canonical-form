@@ -5,8 +5,9 @@ use {
     super::{
         content::{ContentDigests, Hash},
         family::Family,
-        line::{Line, NodeNumbers},
+        line::{Line, NodeIndex, NodeNumbers},
         rdfc::Rdfc10,
+        told_apart::ToldApart,
         work::{Exhausted, Work},
     },
     rdf_structural_model::{BlankNodeId, Subject, Triple},
@@ -69,8 +70,10 @@ pub(super) struct Placed {
 /// What does not depend on the source: neither on its order nor on its
 /// labels.
 pub(super) struct Canonical {
-    /// Equal for two components only if they say the same.
+    /// Differs for two components only if they do not say the same.
     pub(super) digest: Hash,
+    /// Equal for two components with one `digest` only if they say the same.
+    pub(super) apart: Hash,
     /// Tells two components apart that say the same. This does depend on the
     /// source: only comments can show which is which, and they stay with their
     /// node when the document is read again.
@@ -129,6 +132,19 @@ impl Component {
         }
     }
 
+    /// The hash of all lines, with `name` for each blank node.
+    fn digest(
+        lines: &[Line],
+        work: &mut Work,
+        mut name: impl FnMut(NodeIndex, &mut String),
+    ) -> Result<Hash, Exhausted> {
+        let mut text: Vec<_> = lines.iter().map(|line| line.render(&mut name)).collect();
+        text.sort_unstable();
+        let text = text.concat();
+        work.charge(text.len())?;
+        Ok(*blake3::hash(text.as_bytes()).as_bytes())
+    }
+
     pub(super) fn canonical(mut self, work: &mut Work) -> Result<Canonical, Exhausted> {
         self.number();
         self.add_empty_graphs();
@@ -145,12 +161,15 @@ impl Component {
         let distinct: BTreeSet<_> = nodes.iter().map(|(number, _)| contents[*number]).collect();
         let is_distinct = distinct.len() == nodes.len();
         let mut positions = vec![0; count];
+        let mut apart = None;
         if self.which == LabelledNodes::All {
             positions = Family::of(&lines, count).positions(&lines, &contents, work)?;
         } else if is_distinct {
             // The contents tell all labels apart. The other blank nodes are
             // nested, and two with one content are interchangeable.
             nodes.sort_by_key(|(number, _)| contents[*number]);
+            let labelled = nodes.iter().map(|(number, _)| *number);
+            apart = Some(ToldApart::find(&lines, &contents, labelled, work)?);
             for (position, (number, _)) in nodes.iter().enumerate() {
                 positions[*number] = position;
             }
@@ -159,21 +178,19 @@ impl Component {
                 positions[*number] = position;
             }
         }
-        let mut text: Vec<_> = lines
-            .iter()
-            .map(|line| {
-                line.render(|node, line| {
-                    if is_distinct {
-                        ContentDigests::hex(&contents[node], line);
-                    } else {
-                        line.push_str(&positions[node].to_string());
-                    }
-                })
-            })
-            .collect();
-        text.sort_unstable();
-        let text = text.concat();
-        work.charge(text.len())?;
+        let digest = Self::digest(&lines, work, |node, line| {
+            if is_distinct {
+                ContentDigests::hex(&contents[node], line);
+            } else {
+                line.push_str(&positions[node].to_string());
+            }
+        })?;
+        let apart = match apart {
+            Some(apart) if apart != contents => Self::digest(&lines, work, |node, line| {
+                ContentDigests::hex(&apart[node], line);
+            })?,
+            _ => digest,
+        };
         let nodes = nodes
             .into_iter()
             .map(|(number, node)| Placed {
@@ -183,7 +200,8 @@ impl Component {
             })
             .collect();
         Ok(Canonical {
-            digest: *blake3::hash(text.as_bytes()).as_bytes(),
+            digest,
+            apart,
             first,
             nodes,
         })

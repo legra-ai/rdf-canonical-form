@@ -5,6 +5,7 @@ use {
         content::{ContentDigests, Hash},
         line::{Line, NodeIndex},
         rdfc::Rdfc10,
+        told_apart::ToldApart,
         work::{Exhausted, Work},
     },
     std::collections::{BTreeMap, BTreeSet},
@@ -113,20 +114,21 @@ impl Family {
             positions[node] = next;
             next += 1;
         };
+        let apart = ToldApart::find(lines, contents, self.shared.iter().copied(), work)?;
         let distinct: BTreeSet<_> = self.shared.iter().map(|node| contents[*node]).collect();
         // bounded: by the nodes of the component.
         let mut placed = BTreeSet::new();
         if distinct.len() == self.shared.len() {
             for nodes in [&self.shared, &self.roots] {
                 let mut nodes = nodes.clone();
-                nodes.sort_by_key(|node| (contents[*node], *node));
+                nodes.sort_by_key(|node| (contents[*node], apart[*node], *node));
                 for node in nodes {
                     place(&mut positions, node);
                     placed.insert(node);
                 }
             }
         } else {
-            let known = self.known(lines, contents);
+            let known = self.known(lines, contents, &apart);
             let is_known = |node: NodeIndex| known[node].clone();
             // bounded: by the lines of the component.
             let mut counts = BTreeMap::<Line, usize>::new();
@@ -141,7 +143,7 @@ impl Family {
                 .collect();
             let order = Rdfc10::order(&rest, contents.len(), work)?;
             let mut roots = self.roots.clone();
-            roots.sort_by_key(|node| (contents[*node], *node));
+            roots.sort_by_key(|node| (contents[*node], apart[*node], *node));
             let first = order.into_iter().filter(|node| known[*node].is_none());
             let roots = roots.into_iter().filter(|node| known[*node].is_some());
             for node in first.chain(roots) {
@@ -165,10 +167,10 @@ impl Family {
                     }
                 });
                 work.charge(place.len())?;
-                generation.push((place, contents[node], node));
+                generation.push((place, contents[node], apart[node], node));
             }
             generation.sort_unstable();
-            for (_, _, node) in generation {
+            for (.., node) in generation {
                 place(&mut positions, node);
                 placed.insert(node);
             }
@@ -184,7 +186,7 @@ impl Family {
     /// For each nested node and each root that leads to no shared node which
     /// says the same as another one: a text that says all about it. Its lines
     /// cannot tell such shared nodes apart.
-    fn known(&self, lines: &[Line], contents: &[Hash]) -> Vec<Option<String>> {
+    fn known(&self, lines: &[Line], contents: &[Hash], apart: &[Hash]) -> Vec<Option<String>> {
         let mut counts = BTreeMap::<Hash, usize>::new();
         for node in &self.shared {
             *counts.entry(contents[*node]).or_default() += 1;
@@ -203,10 +205,20 @@ impl Family {
             is_open[*node] = about[*node].iter().any(|object| is_open[*object]);
         }
         let mut texts = vec![None; contents.len()];
+        let mut variants = BTreeMap::<Hash, BTreeSet<Hash>>::new();
+        for node in self.nested.iter().chain(&self.roots) {
+            variants
+                .entry(contents[*node])
+                .or_default()
+                .insert(apart[*node]);
+        }
         for node in self.nested.iter().chain(&self.roots) {
             if !is_open[*node] {
                 let mut text = String::from("_:n");
                 ContentDigests::hex(&contents[*node], &mut text);
+                if variants[&contents[*node]].len() > 1 {
+                    ContentDigests::hex(&apart[*node], &mut text);
+                }
                 texts[*node] = Some(text);
             }
         }
