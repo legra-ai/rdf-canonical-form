@@ -84,6 +84,18 @@ impl Line {
         }
     }
 
+    /// Says that a blank node is a helper, as if that were a statement about it.
+    pub(super) fn of_helper(node: NodeIndex) -> Self {
+        Self {
+            parts: vec![Part::Node(node), Part::Text(" HELPER".to_owned())],
+            predicate: "HELPER".to_owned(),
+            mentions: vec![Mention {
+                node,
+                position: "s".to_owned(),
+            }],
+        }
+    }
+
     /// The line with the text that `known` has for a blank node in its place.
     pub(super) fn replace(self, known: impl Fn(NodeIndex) -> Option<String>) -> Self {
         let parts = self.parts.into_iter().map(|part| match part {

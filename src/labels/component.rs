@@ -121,6 +121,15 @@ impl Component {
         }
     }
 
+    /// If all nodes need a label, any other one is a helper. It has to differ
+    /// from a node that says the same and has a label.
+    fn mark_helpers(&mut self) {
+        if self.which == LabelledNodes::All {
+            let helpers = self.labelled.len()..self.numbers.len();
+            self.lines.extend(helpers.map(Line::of_helper));
+        }
+    }
+
     /// Give the nodes that need a label the first numbers. Among nodes that
     /// nothing tells apart the first one stays first.
     fn number(&mut self) {
@@ -149,6 +158,7 @@ impl Component {
     pub(super) fn canonical(mut self, work: &mut Work) -> Result<Canonical, Exhausted> {
         self.number();
         self.add_empty_graphs();
+        self.mark_helpers();
         let first = self.labelled.first().map(SourceLabel::of);
         let lines: Vec<_> = self.lines.into_iter().collect();
         let count = self.numbers.len();
@@ -159,8 +169,14 @@ impl Component {
             .into_iter()
             .filter_map(|node| Some((self.numbers.get(&node)?, node)))
             .collect();
-        let distinct: BTreeSet<_> = nodes.iter().map(|(number, _)| contents[*number]).collect();
-        let is_distinct = distinct.len() == nodes.len();
+        // Whether the contents tell all nodes apart that can be told apart.
+        let is_distinct = match self.which {
+            LabelledNodes::Shared => {
+                let labelled = nodes.iter().map(|(number, _)| contents[*number]);
+                labelled.collect::<BTreeSet<_>>().len() == nodes.len()
+            }
+            LabelledNodes::All => contents.iter().collect::<BTreeSet<_>>().len() == count,
+        };
         let labelled = nodes.len();
         let mut positions = vec![0; count];
         let mut apart = None;

@@ -142,9 +142,12 @@ impl LabelledBlankNodes {
     ///
     /// The errors of the sorts.
     pub async fn next(&mut self) -> Result<Option<LabelledBlankNode>, OrderingError> {
-        let (Some(row), Some(label)) = (self.nodes.next().await?, self.labels.next().await?) else {
+        let (row, label) = (self.nodes.next().await?, self.labels.next().await?);
+        debug_assert_eq!(row.is_some(), label.is_some(), "a label for each node");
+        let (Some(row), Some(label)) = (row, label) else {
             return Ok(None);
         };
+        debug_assert!(label.is_of(row.digest), "the label of this node");
         Ok(Some(LabelledBlankNode {
             source: row.node,
             labelled: Labels::node(label.label),

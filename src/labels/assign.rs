@@ -29,6 +29,12 @@ pub(crate) struct LabelRow {
     pub(crate) label: String,
 }
 
+impl LabelRow {
+    pub(crate) fn is_of(&self, node: NodeDigest) -> bool {
+        self.node == node
+    }
+}
+
 /// Something about a blank node, ordered by that node.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum Fact {
