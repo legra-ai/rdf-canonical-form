@@ -29,3 +29,5 @@ pub(crate) use {
 
 #[cfg(test)]
 mod rdfc_tests;
+#[cfg(test)]
+mod small_graphs;

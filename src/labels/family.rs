@@ -132,6 +132,9 @@ impl Family {
         if distinct.len() == self.shared.len() {
             for nodes in [&self.shared, &self.roots] {
                 let mut nodes = nodes.clone();
+                // No two shared nodes say the same. Nothing refers to a root,
+                // so two that say the same of the same shared nodes can be
+                // swapped, with all that is nested in them.
                 nodes.sort_by_key(|node| (contents[*node], apart[*node], self.ranks.get(*node)));
                 for node in nodes {
                     place(&mut positions, node);
@@ -182,6 +185,10 @@ impl Family {
                     node,
                 ));
             }
+            // Two that are still equal here are in one place of one parent,
+            // with nothing else that refers to them, and say the same of the
+            // same shared nodes. So they can be swapped, with all that is
+            // nested in them.
             generation.sort_unstable();
             for (.., node) in generation {
                 place(&mut positions, node);

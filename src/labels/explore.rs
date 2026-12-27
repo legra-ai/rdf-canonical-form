@@ -180,6 +180,8 @@ impl Group {
             return;
         };
         let is_smallest = self.chosen.as_ref().is_none_or(|(best, chosen)| {
+            // Two paths with one text give equal graphs. For what the lines leave
+            // out, see `Ranks::compare`.
             let by_text = text.cmp(best);
             by_text
                 .then_with(|| ranks.compare(&issuer.order, &chosen.order))
