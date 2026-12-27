@@ -58,7 +58,7 @@ impl Waiting {
 
     pub(crate) async fn push(&mut self, entry: Entry) -> Result<(), OrderingError> {
         match &entry.item {
-            Item::Statement(triple) => self.labels.statement(triple, &entry.graph).await?,
+            Item::Statement(triple) => self.labels.statement(triple, &entry.graph, "").await?,
             Item::Graph | Item::GraphComment(..) => self.labels.graph(entry.subject()).await?,
             Item::Comment(_) => {}
         }

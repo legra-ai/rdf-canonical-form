@@ -3,7 +3,10 @@
 
 use {
     rdf_structural_model::{BlankNodeId, Literal, LiteralFacets, Subject, Term, Triple},
-    std::{collections::BTreeMap, fmt::Write as _},
+    std::{
+        collections::{BTreeMap, BTreeSet},
+        fmt::Write as _,
+    },
 };
 
 /// A blank node of a component, by number.
@@ -108,6 +111,18 @@ impl Line {
             predicate: self.predicate,
             mentions: mentions.filter(|it| known(it.node).is_none()).collect(),
         }
+    }
+
+    /// The line of a statement with these notes. They count as a part of the
+    /// property, so that all that looks at a line sees them.
+    pub(super) fn with_notes(mut self, notes: &BTreeSet<String>) -> Self {
+        let mut text = String::from(" NOTES");
+        for note in notes {
+            let _ = write!(text, " {}", blake3::hash(note.as_bytes()));
+        }
+        self.predicate.push_str(&text);
+        self.parts.push(Part::Text(text));
+        self
     }
 
     /// The line for `count` lines that are equal.

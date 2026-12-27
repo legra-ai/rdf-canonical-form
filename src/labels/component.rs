@@ -13,7 +13,7 @@ use {
     },
     rdf_structural_model::{BlankNodeId, Subject, Triple},
     serde::{Deserialize, Serialize},
-    std::collections::BTreeSet,
+    std::collections::{BTreeMap, BTreeSet},
 };
 
 /// The label of a blank node in the source, shorter ones first. So `c-2` comes
@@ -52,8 +52,10 @@ pub(crate) enum LabelledNodes {
 pub(super) struct Component {
     which: LabelledNodes,
     numbers: NodeNumbers,
+    /// The statements, each with its notes. A statement that also comes
+    /// without one has an empty note.
     // bounded: by the byte limit of one component.
-    lines: BTreeSet<Line>,
+    lines: BTreeMap<Line, BTreeSet<String>>,
     labelled: Vec<BlankNodeId<String>>,
     /// The names of graphs, with statements or without.
     graphs: Vec<BlankNodeId<String>>,
@@ -106,17 +108,17 @@ impl Component {
         Self {
             which,
             numbers: NodeNumbers::default(),
-            lines: BTreeSet::new(),
+            lines: BTreeMap::new(),
             labelled: Vec::new(),
             graphs: Vec::new(),
         }
     }
 
     /// Add a statement, after all nodes that need a label.
-    pub(super) fn statement(&mut self, triple: &Triple, graph: Option<&Subject>) {
+    pub(super) fn statement(&mut self, triple: &Triple, graph: Option<&Subject>, note: String) {
         self.number();
-        self.lines
-            .insert(Line::of(triple, graph, &mut self.numbers));
+        let line = Line::of(triple, graph, &mut self.numbers);
+        self.lines.entry(line).or_default().insert(note);
     }
 
     pub(super) fn labelled(&mut self, node: BlankNodeId<String>) {
@@ -131,11 +133,11 @@ impl Component {
     /// A graph with statements needs no line of its own: the source may leave
     /// out that it is there.
     fn add_empty_graphs(&mut self) {
-        let full: BTreeSet<_> = self.lines.iter().filter_map(Line::graph).collect();
+        let full: BTreeSet<_> = self.lines.keys().filter_map(Line::graph).collect();
         for name in std::mem::take(&mut self.graphs) {
             let node = self.numbers.number(&name);
             if !full.contains(&node) {
-                self.lines.insert(Line::of_empty_graph(node));
+                self.lines.entry(Line::of_empty_graph(node)).or_default();
             }
         }
     }
@@ -145,7 +147,8 @@ impl Component {
     fn mark_helpers(&mut self) {
         if self.which == LabelledNodes::All {
             let helpers = self.labelled.len()..self.numbers.len();
-            self.lines.extend(helpers.map(Line::of_helper));
+            let helpers = helpers.map(|node| (Line::of_helper(node), BTreeSet::new()));
+            self.lines.extend(helpers);
         }
     }
 
@@ -183,9 +186,29 @@ impl Component {
         self.add_empty_graphs();
         self.mark_helpers();
         let first = self.labelled.first().map(SourceLabel::of);
-        let lines: Vec<_> = self.lines.into_iter().collect();
         let count = self.numbers.len();
-        let contents = ContentDigests::find(&lines, count, work)?;
+        let is_noted = |notes: &BTreeSet<String>| notes.iter().any(|note| !note.is_empty());
+        let (lines, labels, contents) = if self.lines.values().any(is_noted) {
+            let plain: Vec<_> = self.lines.keys().cloned().collect();
+            let labels = ContentDigests::find(&plain, count, work)?;
+            let noted = self.lines.into_iter().map(|(line, notes)| {
+                if is_noted(&notes) {
+                    line.with_notes(&notes)
+                } else {
+                    line
+                }
+            });
+            let noted: Vec<_> = noted.collect();
+            let contents = ContentDigests::find(&noted, count, work)?;
+            (noted, Some(labels), contents)
+        } else {
+            let lines: Vec<_> = self.lines.into_keys().collect();
+            let contents = ContentDigests::find(&lines, count, work)?;
+            (lines, None, contents)
+        };
+        // A label shows what the node says without the notes. The order goes by
+        // all of it.
+        let labels = labels.as_ref().unwrap_or(&contents);
         // bounded: one entry per blank node of the component.
         let mut nodes: Vec<_> = self
             .labelled
@@ -278,7 +301,7 @@ impl Places {
             .into_iter()
             .map(|(number, node)| Placed {
                 node,
-                content: contents[number],
+                content: labels[number],
                 position: positions[number] as u64,
             })
             .collect();

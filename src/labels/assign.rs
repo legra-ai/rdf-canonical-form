@@ -40,8 +40,8 @@ impl LabelRow {
 enum Fact {
     /// It needs a label.
     Labelled(BlankNodeId<String>),
-    /// A statement in which it is the first blank node, and its graph.
-    Statement(Box<Triple>, InGraph),
+    /// A statement in which it is the first blank node, its graph and its note.
+    Statement(Box<Triple>, InGraph, String),
     /// It is the name of a graph.
     Graph(BlankNodeId<String>),
 }
@@ -119,11 +119,13 @@ impl Labels {
         &self.sorter
     }
 
-    /// Add a statement. One without blank nodes makes no difference.
+    /// Add a statement. One without blank nodes makes no difference. `note` is
+    /// empty, or says which form of the statement this is.
     pub(crate) async fn statement(
         &mut self,
         triple: &Triple,
         graph: &InGraph,
+        note: &str,
     ) -> Result<(), OrderingError> {
         // bounded: by the terms of one statement.
         let mut nodes = Vec::new();
@@ -140,9 +142,11 @@ impl Labels {
         let key = FactKey {
             node: *first,
             is_statement: true,
-            fact: StatementDigest::of_quad(triple, graph.as_deref()).into_bytes(),
+            fact: StatementDigest::of_quad(triple, graph.as_deref())
+                .with_note(note)
+                .into_bytes(),
         };
-        let fact = Fact::Statement(Box::new(triple.clone()), graph.clone());
+        let fact = Fact::Statement(Box::new(triple.clone()), graph.clone(), note.to_owned());
         Self::push(&mut self.facts, FactRow { key, fact }).await
     }
 
@@ -184,7 +188,9 @@ impl Labels {
     fn fact_bytes(fact: &Fact) -> usize {
         match fact {
             Fact::Labelled(node) | Fact::Graph(node) => node.retained_bytes(),
-            Fact::Statement(triple, graph) => triple.retained_bytes() + graph.retained_bytes(),
+            Fact::Statement(triple, graph, note) => {
+                triple.retained_bytes() + graph.retained_bytes() + note.len()
+            }
         }
     }
 
@@ -252,8 +258,8 @@ impl Labels {
                 }
                 match facts.next().await?.map(|row| row.fact) {
                     Some(Fact::Labelled(node)) => component.labelled(node),
-                    Some(Fact::Statement(triple, graph)) => {
-                        component.statement(&triple, graph.as_deref());
+                    Some(Fact::Statement(triple, graph, note)) => {
+                        component.statement(&triple, graph.as_deref(), note);
                     }
                     Some(Fact::Graph(name)) => component.graph(name),
                     None => {}

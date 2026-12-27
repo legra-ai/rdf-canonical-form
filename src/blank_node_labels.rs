@@ -83,6 +83,18 @@ impl BlankNodeLabels {
     /// [`Budget::TripleDepth`](crate::Budget::TripleDepth), and the errors of
     /// the sorts.
     pub async fn insert(&mut self, quad: &Quad) -> Result<(), OrderingError> {
+        self.insert_noted(quad, "").await
+    }
+
+    /// Add a statement that can come in several forms, and say with `note`
+    /// which one this is. In all forms it counts as the same statement for the
+    /// first part of a label. If two blank nodes have that in common, the notes
+    /// can tell them apart. An empty note is the same as [`Self::insert`].
+    ///
+    /// # Errors
+    ///
+    /// As those of [`Self::insert`].
+    pub async fn insert_noted(&mut self, quad: &Quad, note: &str) -> Result<(), OrderingError> {
         OrderingStage::check_depth(quad.triple())?;
         let graph = name_of(quad.graph().clone()).map(Box::new);
         // bounded: by the terms of one statement.
@@ -98,7 +110,7 @@ impl BlankNodeLabels {
             let row = NodeRow { digest, node };
             self.nodes.push(digest, row, bytes).await?;
         }
-        self.labels.statement(quad.triple(), &graph).await
+        self.labels.statement(quad.triple(), &graph, note).await
     }
 
     /// Find the labels.
