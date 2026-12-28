@@ -18,6 +18,16 @@ updates:
         - rhusky
         - sort-governor
     groups:
+      # Dependabot counts 0.0.1 to 0.0.2 as a major update, so `compatible` does
+      # not take it. Our own crates have to move together, so they have a group
+      # for all updates. It has the same list as `exclude`.
+      own-crates:
+        patterns:
+          - async-fs-io
+          - iri-*
+          - rdf-*
+          - rhusky
+          - sort-governor
       compatible:
         update-types: [minor, patch]
         patterns: ['*']
